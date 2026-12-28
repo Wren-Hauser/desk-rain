@@ -1,6 +1,12 @@
 """Where the card sits on screen: the default corner, snapping to edges, and checking that a
-saved position is still on a screen. Pure arithmetic on plain tuples; no Qt."""
+saved position is still on a screen. Pure arithmetic on plain tuples; no Qt.
 
+Also stores the detail window's geometry: Qt's own ``saveGeometry()`` bytes, kept as they are
+(they hold size, position and maximised state, and Qt checks them against the screens when
+restoring)."""
+
+import base64
+import binascii
 import json
 import logging
 from pathlib import Path
@@ -74,3 +80,23 @@ def write_position(path: Path, position: Point) -> None:
         path.write_text(json.dumps({"x": position[0], "y": position[1]}), encoding="utf-8")
     except OSError as exc:
         logger.warning("could not save window position to %s: %s", path, exc)
+
+
+def read_geometry(path: Path) -> bytes | None:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return base64.b64decode(data["geometry"], validate=True)
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError, KeyError, TypeError, binascii.Error) as exc:
+        logger.warning("ignoring unreadable window geometry %s: %s", path, exc)
+        return None
+
+
+def write_geometry(path: Path, geometry: bytes) -> None:
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        encoded = base64.b64encode(geometry).decode("ascii")
+        path.write_text(json.dumps({"geometry": encoded}), encoding="utf-8")
+    except OSError as exc:
+        logger.warning("could not save window geometry to %s: %s", path, exc)

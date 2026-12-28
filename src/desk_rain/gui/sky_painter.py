@@ -23,13 +23,21 @@ from desk_rain.gui import scene
 from desk_rain.gui.paint_kit import WHITE, make_pen, rgba
 from desk_rain.gui.scene import DayPhase, Rgb, SceneSpec
 
+# (position, darkening) stops for ``shaded`` skies: bright at the top, deeper further down.
+SHADE_STOPS = ((0.0, 0.05), (0.3, 0.18), (1.0, 0.45))
 
-def paint_sky(painter: QPainter, rect: QRectF, spec: SceneSpec, t: float) -> None:
+
+def paint_sky(
+    painter: QPainter, rect: QRectF, spec: SceneSpec, t: float, *, shaded: bool = False
+) -> None:
+    """The sky at time ``t``. A ``shaded`` sky darkens towards the bottom, so text on panels
+    over it stays legible; it's built into the gradient, so it costs nothing extra."""
     width, height = rect.width(), rect.height()
     top, bottom = scene.sky_gradient(spec)
     gradient = QLinearGradient(rect.topLeft(), rect.bottomLeft())
-    gradient.setColorAt(0, QColor(*top))
-    gradient.setColorAt(1, QColor(*bottom))
+    for position, darkening in SHADE_STOPS if shaded else ((0.0, 0.0), (1.0, 0.0)):
+        colour = scene.blend(top, bottom, position)
+        gradient.setColorAt(position, QColor(*(round(c * (1 - darkening)) for c in colour)))
     painter.fillRect(rect, gradient)
 
     painter.setPen(Qt.PenStyle.NoPen)

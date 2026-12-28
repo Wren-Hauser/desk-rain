@@ -14,12 +14,12 @@ A small borderless card that sits in a corner of your screen. Its background is 
 
 - **Glance:** temperature, conditions and today's high and low.
 - **Hover:** the card fades to the next 12 hours (a temperature curve with rain chances) and the next 5 days.
-- **Click** the card (or a day on it) to open the **detail window**: a full-size view with an animated sky banner and 7 days to click through. For each day it shows:
+- **Click** the card (or a day on it) to open the **detail window** in its place: a full-size view painted over the same animated sky, with 7 days to click through. For each day it shows:
   - an hour-by-hour chart: temperature, plus precipitation amounts and chances
   - feels-like, precipitation (rain and snow amounts, how many hours), wind and gusts, humidity and dew point
   - pressure and its trend, UV index, air quality (US AQI, about 5 days ahead), visibility, cloud cover, and daylight and sunshine
 
-  Use ← and → to change day, and Esc to close.
+  The window is borderless: drag the sky at the top to move it (double-click there to maximize), and drag an edge to resize it. Click the place name at the top left to switch between My location and saved places, search for a new one, or save the place on show. Use ← and → to change day. Esc, closing or minimizing the window brings the card back, and the window reopens where you left it, at the same size.
 - **Move it:** drag it anywhere. Near an edge it snaps neatly into place, and it remembers where you left it.
 - **Right-click** (or the tray icon):
   - Details
@@ -28,7 +28,7 @@ A small borderless card that sits in a corner of your screen. Its background is 
   - **Places**: switch between saved places and My location, or save the place you're looking at
   - Keep on top
   - Settings, About and Quit
-- **Tray icon:** shows the current temperature. Click it to hide or show the card.
+- **Tray icon:** shows the current temperature. Click it to hide or show the card (or to go back to it from the detail window).
 - **Notifications:** rain or snow likely within the hour, and severe weather (thunderstorms, heavy rain or snow, strong wind). Each event is announced once.
 - **Auto-refresh:** every 10 minutes.
 - **Settings:** your default location, units, keep-on-top, animations (turn them off to save battery) and notifications. They're saved to the same config file the command line uses, and any comments in it are kept.
