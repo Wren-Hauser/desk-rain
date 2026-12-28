@@ -115,7 +115,7 @@ Updated 2:15 PM MST
 
 - [ ] Choose a bundler (PyInstaller, Briefcase or Nuitka) and build a Windows executable
 - [ ] Installer and Start-menu shortcut. Optional "start with Windows"
-- [ ] CI: lint, test and build on push
+- [x] CI: lint, test and build on push (GitHub Actions: ruff and Black, pytest on Windows and Linux, wheel build check). Building the executable comes with the bundler
 - [ ] Versioning and release notes. Optional auto-update
 
 ---

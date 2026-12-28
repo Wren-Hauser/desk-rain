@@ -1,5 +1,7 @@
 # desk-rain
 
+[![CI](https://github.com/Wren-Hauser/desk-rain/actions/workflows/ci.yml/badge.svg)](https://github.com/Wren-Hauser/desk-rain/actions/workflows/ci.yml)
+
 A desktop weather app powered by [Open-Meteo](https://open-meteo.com/), with a matching command-line tool. See [docs/ROADMAP.md](docs/ROADMAP.md) for what's planned.
 
 ## Desktop app

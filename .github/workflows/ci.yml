@@ -1,0 +1,78 @@
+# Lint, test and build on every push to main and every pull request.
+# Windows is the primary platform; Linux keeps the code honest about portability.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push to the same branch or PR makes older runs pointless.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: Lint and build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2 (no floating major tag)
+        with:
+          enable-cache: true
+      - name: Install dependencies
+        run: uv sync --locked
+      - name: Ruff
+        run: uv run ruff check --output-format=github .
+      - name: Black
+        run: uv run black --check --diff .
+      - name: Build wheel
+        run: uv build --wheel
+      - name: Check the wheel bundles the icons and both entry points
+        run: |
+          uv run --no-project python - <<'EOF'
+          import glob, zipfile
+          wheel = zipfile.ZipFile(glob.glob("dist/*.whl")[0])
+          names = wheel.namelist()
+          icons = [n for n in names if "/gui/icons/" in n and n.endswith(".svg")]
+          assert len(icons) >= 41, f"only {len(icons)} icons in the wheel"
+          assert any(n.endswith("gui/icons/LICENSE") for n in names), "icon licence missing"
+          entry_points = wheel.read(next(n for n in names if n.endswith("entry_points.txt"))).decode()
+          assert "desk-rain =" in entry_points and "desk-rain-gui =" in entry_points, entry_points
+          print(f"wheel OK: {len(icons)} icons, both entry points")
+          EOF
+
+  test:
+    name: Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false # see every platform's failures, not just the first
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2 (no floating major tag)
+        with:
+          enable-cache: true
+      # Qt's offscreen platform (set in tests/conftest.py) still loads these libraries on Linux.
+      - name: Install Qt runtime libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libegl1 libgl1 libxkbcommon0 libfontconfig1 libdbus-1-3 fonts-dejavu-core
+      - name: Install dependencies
+        run: uv sync --locked
+      - name: Pytest
+        run: uv run pytest
