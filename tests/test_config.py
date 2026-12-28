@@ -6,6 +6,8 @@ from desk_rain.core.config import (
     OutputFormat,
     load_config,
     parse_config,
+    save_config_updates,
+    update_config_text,
     write_config_template,
 )
 from desk_rain.core.errors import ConfigError
@@ -97,3 +99,51 @@ def test_write_template_creates_dirs_and_refuses_to_overwrite(tmp_path) -> None:
 
     write_config_template(path, overwrite=True)
     assert path.read_text(encoding="utf-8") == CONFIG_TEMPLATE
+
+
+# --- Updating (GUI settings) ----------------------------------------------------------------
+
+
+def test_update_keeps_comments_and_untouched_settings() -> None:
+    text = '# my notes\n[location]\ncity = "Paris"  # home\n\n[display]\nhourly = true\n'
+
+    updated = update_config_text(text, {("display", "units"): "metric"})
+
+    assert "# my notes" in updated
+    assert 'city = "Paris"  # home' in updated
+    assert parse_config(updated) == Config(city="Paris", units=Units.METRIC, hourly=True)
+
+
+def test_update_removes_keys_and_creates_sections() -> None:
+    updated = update_config_text(
+        '[location]\ncity = "Paris"\n',
+        {("location", "city"): None, ("location", "latitude"): None, ("display", "daily"): True},
+    )
+    assert parse_config(updated) == Config(daily=True)
+
+
+def test_update_refuses_to_produce_an_invalid_config() -> None:
+    with pytest.raises(ConfigError, match="units must be one of"):
+        update_config_text("", {("display", "units"): "kelvin"})
+
+
+def test_save_starts_from_the_template_and_round_trips(tmp_path) -> None:
+    path = tmp_path / "new" / "config.toml"
+
+    config = save_config_updates(path, {("location", "city"): "Oslo"})
+
+    assert config == Config(city="Oslo")
+    text = path.read_text(encoding="utf-8")
+    assert text.startswith("# desk-rain configuration")  # template comments kept
+    assert load_config(path) == config
+    assert not list(path.parent.glob("*.tmp"))  # temp file renamed into place
+
+
+def test_save_leaves_the_file_alone_when_the_result_is_invalid(tmp_path) -> None:
+    path = tmp_path / "config.toml"
+    path.write_text('[location]\ncity = "Paris"\n', encoding="utf-8")
+
+    with pytest.raises(ConfigError):
+        save_config_updates(path, {("location", "latitude"): 10.0})  # longitude missing
+
+    assert path.read_text(encoding="utf-8") == '[location]\ncity = "Paris"\n'

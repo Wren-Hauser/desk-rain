@@ -11,6 +11,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 - Install/sync: `uv sync`
 - Run the CLI: `uv run desk-rain`
+- Run the desktop app: `uv run desk-rain-gui`
 - Tests: `uv run pytest`. For a single test: `uv run pytest tests/test_cli.py::test_version_flag_prints_package_version`
 - Lint: `uv run ruff check .` (`--fix` applies safe fixes)
 - Format: `uv run black .` (Black formats, ruff only lints; both use line length 100)
@@ -18,12 +19,18 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Layout
 
-- `src/desk_rain/core/`: UI-agnostic logic. It must never import from `cli` or a GUI.
+- `src/desk_rain/core/`: UI-agnostic logic, including `formatting.py` (value formatters shared by the CLI and GUI). It must never import from `cli` or `gui`.
 - `src/desk_rain/cli/`:
   - `main.py` parses args and does all the wiring. `main(argv)` takes argv and returns an exit code, so tests call it directly.
   - `settings.py` merges flags with the config file.
-  - `render.py` (plain text/JSON) and `render_rich.py` (terminal tables) are pure. They share `formatting.py` (value formatters) and `render.forecast_tables()` (table cells), so both show the same data.
-- `tests/`: pytest. HTTP is mocked with `respx` (the `mock_api` fixture), and unmocked requests fail. The autouse `isolated_user_dirs` fixture points config and cache at `tmp_path` and sets retry delays to zero, so tests never touch real user files or sleep. Sample API responses live in `tests/fixtures/`.
+  - `render.py` (plain text/JSON) and `render_rich.py` (terminal tables) are pure. They share `core/formatting.py` and `render.forecast_tables()` (table cells), so both show the same data.
+- `src/desk_rain/gui/` (PySide6). It must never import from `cli`.
+  - `app.py`: `main()`, the controller (`create_controller`) and production wiring (`production_services`).
+  - `view_model.py`: pure `ViewState -> ViewModel`, with no Qt.
+  - `main_window.py` / `settings_dialog.py`: build widgets and paint or read them.
+  - `background.py`: `run_in_background`.
+  - `icons.py`: maps WMO codes to bundled Meteocons SVGs in `gui/icons/`. See its `README.md` for the source, licence and a local fix.
+- `tests/`: pytest (+ pytest-qt, offscreen via `QT_QPA_PLATFORM` set in `conftest.py`). HTTP is mocked with `respx` (the `mock_api` fixture), and unmocked requests fail. GUI controller tests use real widgets and a real worker thread, with fake `Services`. The autouse `isolated_user_dirs` fixture points config and cache at `tmp_path` and sets retry delays to zero, so tests never touch real user files or sleep. Sample API responses live in `tests/fixtures/`.
 
 ## Architecture: functional style
 
@@ -35,15 +42,26 @@ The code is functional, not object-oriented. Keep it that way:
   - `LocationSource = Callable[[], Location]`
   - `ForecastFetcher = Callable[[Location, ForecastQuery], Forecast]`
 
-  Bind them with `functools.partial`. Only `cli/main.py` (and `core/wiring.py`) do wiring.
+  Bind them with `functools.partial`. Only `cli/main.py`, `gui/app.py` and `core/wiring.py` do wiring.
 - **Cross-cutting behaviour wraps `FetchJson`.** `with_retry` (`core/retry.py`) and `with_cache` (`core/cache.py`) each take a `FetchJson` and return one. Add new layers the same way rather than touching the API modules. Test doubles should be closures, not classes.
 - **Errors are exceptions.** This was a deliberate choice over Result types. Exception classes in `core/errors.py` are the one allowed use of inheritance.
+- **Qt without OO:**
+  - Never subclass Qt classes. Build widgets in functions that return a frozen record of widget references (`MainWindowWidgets`), and connect signals to closures.
+  - Controller state is one immutable `AppState` in a single-cell holder, replaced through `set_state()`, which also repaints from the pure view model.
+  - Cross-thread results go back with `QTimer.singleShot(0, context_object, callback)`, so no custom signals are needed.
+- **GUI threading:**
+  - All network and disk work goes through `run_in_background` on a 1-thread `QThreadPool`, so requests are serialised and the shared client and cache never race. Widgets are touched only on the UI thread.
+  - Every request bumps `AppState.request_id`, and responses from superseded requests are dropped.
+  - Bind values into callbacks with `partial`. Never use a lambda over an `except ... as exc` variable: it's unbound when the callback runs.
+  - Qt returns `QComboBox` item data as plain `str`, so store `enum.value` and convert back.
 
 ## How a request flows
 
 Front ends call only `get_report(locate, fetch_forecast, query)` (`core/service.py`). `resolve_location_source()` (`core/location.py`) returns the `locate` function, picked by precedence: coordinates > city (Open-Meteo geocoding) > IP lookup (ipinfo.io, no token). It fetches nothing until that function is called.
 
-- **Settings:** precedence is CLI flags > config file > defaults (`cli/settings.py`). Any location flag replaces the config's location entirely. The config is `config.toml` in the platformdirs user config dir (`desk-rain config path` prints it). It's read-only for the app and validated strictly: unknown keys are errors.
+- **Settings:** precedence is CLI flags > config file > defaults (`cli/settings.py`). Any location flag replaces the config's location entirely. The config is `config.toml` in the platformdirs user config dir (`desk-rain config path` prints it), and it's validated strictly: unknown keys are errors.
+  - The CLI only reads it. The GUI settings dialog writes it through `save_config_updates()` (tomlkit, keeping comments). `update_config_text()` validates the result before anything is written.
+  - The GUI's search box is a temporary location. Settings sets the saved default.
 - **HTTP stack:** `core/wiring.build_fetch_json()` composes `get_json` (one `httpx.Client`, 5 s timeout) → `with_retry` (3 attempts, backoff 0.5 s/1 s, `TransientServiceError` only) → `with_cache`. The cache is outermost, so a hit skips the network entirely.
 - **Retries:** timeouts, connection errors and 5xx raise `TransientServiceError` and are retried. Other 4xx, including 429, raise plain `ServiceUnavailableError` and aren't (ipinfo's limits are monthly).
 - **Cache:** raw JSON payloads (not parsed models), one file per request in the platformdirs user cache dir. TTLs are per URL in `CACHE_TTL_SECONDS`: forecast 10 min, IP 1 day, geocoding 30 days. `--refresh` skips reads but still writes. Cache failures are logged and ignored, never raised.
