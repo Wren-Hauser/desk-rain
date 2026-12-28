@@ -16,6 +16,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - Lint: `uv run ruff check .` (`--fix` applies safe fixes)
 - Format: `uv run black .` (Black formats, ruff only lints; both use line length 100)
 - Add a dependency: `uv add <pkg>`, or `uv add --dev <pkg>` for dev tools
+- CI (`.github/workflows/ci.yml`) runs on pushes to main and on pull requests. It uses `uv sync --locked`, so commit `uv.lock` with any dependency change.
+  - The lint job runs `ruff check`, `black --check`, `uv build` and a check that the wheel includes the icons and both entry points.
+  - pytest runs on `windows-latest` and `ubuntu-latest`. Linux needs Qt's runtime libraries (EGL, GL, xkbcommon, fontconfig) even offscreen, and the workflow installs them.
 
 ## Layout
 
