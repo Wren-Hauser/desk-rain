@@ -32,12 +32,15 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
   - `view_model.py`: pure `ViewState -> ViewModel` (pre-formatted text plus the `SceneSpec`), with no Qt.
   - `scene.py`: pure, no Qt. Turns conditions into a `SceneSpec` (clouds, precipitation, wind drift, day phase), and gives the position of every drop, flake, cloud, gust and lightning flash as a **function of time `t`**. There's no per-frame state, so any frame can be reproduced and tested.
   - `card_painter.py`: `render_card(view_model, t, hover, size, dpr) -> QPixmap`. Stateless: the sky, then the at-rest text cross-faded with the details (hourly curve, days). `day_column_at()` hit-tests the day columns, so a click opens that day.
-  - `sky_painter.py`: `paint_sky()`, shared by the card and the detail banner. A wider sky gets proportionally more particles and clouds (`scene.widths()`), so it looks as busy as the card. `paint_kit.py`: shared helpers (shadowed text, fonts, pens, icons). Cloud sprites and icons are cached with `lru_cache`.
-  - The detail window (opened by clicking the card or the Details menu item):
+  - `sky_painter.py`: `paint_sky()`, shared by the card and the detail window (`shaded=True` deepens it towards the bottom, for legible panels, at no extra cost). A bigger sky looks as busy as the card: clouds and gusts scale with `scene.widths()` (aspect), rain, snow and stars with `scene.density()` (area, capped at `MAX_DENSITY` to bound the cost per frame). `paint_kit.py`: shared helpers (shadowed text, fonts, pens, weather icons, and `glyph_icon()` line icons drawn in code for the window controls and caret). Cloud sprites and icons are cached with `lru_cache`.
+  - The detail window (opened by clicking the card or the Details menu item). It replaces the card: opening it hides the card, and hiding, closing or minimizing it brings the card back (`windowHandle().visibleChanged`/`windowStateChanged`; a minimize is undone and turned into a hide).
     - `detail_view_model.py`: pure `(ViewState, selected day) -> DetailViewModel`. Each tile is one small function in `TILE_BUILDERS`; to add a metric, add a builder.
-    - `detail_window.py`: builds an ordinary (decorated, resizable) window: banner, day buttons (a `QButtonGroup` whose ids are day indexes), chart, a tile grid.
-    - `detail_painter.py`: `render_banner()` and `render_chart()`.
-    - `detail_animation.py`: animates the banner; repaints the chart only when its data or size changes. Sizes are polled each tick, so no resize event handler is needed.
+    - `detail_layout.py`: pure geometry: `detail_layout(width, height, ...)` gives every panel's box (the chart takes the spare height), and `box_at()` hit-tests them.
+    - `detail_window.py`: a borderless window, painted like the card: a canvas label, a transparent handle over it, and the header's real widgets on top (the place button, a name and a drawn caret that opens `place_menu`, or the search field in its place, and minimize/maximize/close buttons). `round_corners()` asks DWM for Windows 11's rounded corners.
+    - Borderless moving and resizing: the handle's `pressed` checks the pointer against `detail_layout`. Within `RESIZE_BORDER` of an edge it calls `windowHandle().startSystemResize()`; on the open sky at the top (`layout.drag`) it calls `startSystemMove()`, and a quick second press there toggles maximized. Both work for this ordinary window, unlike the card's `Qt.Tool` window. The system swallows the release, so the handle is set back up. The minimize button closes the window (back to the card) rather than minimizing.
+    - `detail_painter.py`: two layers. `render_foreground()` (glass panels, text, icons, chart) is drawn once per view model and size; `render_frame()` puts it over the sky for time `t`, with the hover highlight, busy dot and day-change cross-fade.
+    - `detail_animation.py`: the window's frame loop. Caches the foreground, cross-fades when the day or place changes, and polls size and pointer each tick, so no event handlers are needed. It runs slower than the card (20 fps in rain/snow, 15 otherwise) since a full-window sky costs more.
+  - `places.py`: pure `place_choices()`, the place menu's entries (My location, saved places, the one on show, Search, Save/Remove) as `PlaceChoice` records, which the controller turns into `MenuItem`s (`Controller.place_menu_items`, rebuilt on `aboutToShow` like the card's menu). Also `same_place()`.
   - `animation.py`: the frame timer. It holds one frozen `FrameState` (view model, hover amount, animated flag), eases hover, and picks 30 or 15 fps from the scene. It idles while hidden and redraws still scenes only when something changed.
   - `main_window.py`: the borderless, translucent `Qt.Tool` card, plus helpers to drive it.
   - `menu.py`: `MenuItem` records → `QMenu`. The controller rebuilds the menu from state on `aboutToShow`, and the tray shares the same menu.
@@ -64,7 +67,7 @@ The code is functional, not object-oriented. Keep it that way:
   - Never subclass Qt classes. Build widgets in functions that return a frozen record of widget references (`MainWindowWidgets`), and connect signals to closures.
   - No event overrides either:
     - Dragging, clicking and the context menu come from a transparent `QPushButton` over the card. Between `pressed` and `released` the card follows the pointer (`startSystemMove` does nothing for this window on Windows). `clicked` also fires after a drag, so check `widgets.was_dragged()` first. `customContextMenuRequested` opens the menu.
-    - Labels laid over a button (the detail window's day buttons) set `WA_TransparentForMouseEvents`, so clicks reach the button.
+    - The canvas label under a handle sets `WA_TransparentForMouseEvents`, so clicks reach the handle. The click position comes from `QCursor.pos()`, which offscreen test clicks don't move, so tests call `click_card`/`click_details` with coordinates.
     - Hover is polled in the animation tick (`QCursor.pos()`).
     - Moves are seen via `windowHandle().xChanged`/`yChanged`, which drive a debounced snap-and-save.
   - Controller state is one immutable `AppState` in a single-cell holder, replaced through `set_state()`, which also repaints from the pure view model.
@@ -78,7 +81,7 @@ The code is functional, not object-oriented. Keep it that way:
   - Batch strokes (`drawLines`/`drawPoints` per brightness bucket).
   - Use flat caps for lines: round caps are ~4× slower to rasterise.
   - Cache anything whose shape doesn't change frame to frame (`_cloud_sprite`, `_icon_pixmap`).
-  - Measured on Windows: about 3–4% of one core while animating, about 0.5% with animations off.
+  - Measured on Windows: about 3–4% of one core while animating, about 0.5% with animations off. A full-size detail window frame takes about 3 ms (clear) to 8 ms (rain or snow) at 1100×900.
 
 ## How a request flows
 
@@ -88,7 +91,7 @@ Front ends call only `get_report(locate, fetch_forecast, query, fetch_air_qualit
   - The CLI only reads it. The GUI writes it through `save_config_updates()` and `save_places()`, both via `_rewrite_config()` (tomlkit, keeping comments, atomic replace). The pure `update_config_text()`/`replace_places_text()` validate the result before anything is written.
   - `[desktop]` (always_on_top, animations, notifications) and `[[places]]` (saved places) are desktop-only; the CLI ignores them.
   - The GUI's search and saved places pick a temporary place to show. Settings sets the default ("My location").
-  - Window position isn't a preference: it lives in `window.json` in the platformdirs user state dir.
+  - Window position isn't a preference: the card's lives in `window.json` in the platformdirs user state dir, and the detail window's size, position and maximized state in `details.json` (Qt's `saveGeometry()` bytes, base64). The detail window's is saved once a move or resize settles and when it's hidden, but never while minimized (Windows parks minimized windows off screen).
 - **HTTP stack:** `core/wiring.build_fetch_json()` composes `get_json` (one `httpx.Client`, 5 s timeout) → `with_retry` (3 attempts, backoff 0.5 s/1 s, `TransientServiceError` only) → `with_cache`. The cache is outermost, so a hit skips the network entirely.
 - **Retries:** timeouts, connection errors and 5xx raise `TransientServiceError` and are retried. Other 4xx, including 429, raise plain `ServiceUnavailableError` and aren't (ipinfo's limits are monthly).
 - **Cache:** raw JSON payloads (not parsed models), one file per request in the platformdirs user cache dir. TTLs are per URL in `CACHE_TTL_SECONDS`: forecast 10 min, air quality 30 min, IP 1 day, geocoding 30 days. `--refresh` skips reads but still writes. Cache failures are logged and ignored, never raised.

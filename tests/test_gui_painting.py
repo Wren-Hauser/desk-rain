@@ -5,7 +5,7 @@ from dataclasses import replace
 from datetime import date
 
 import pytest
-from PySide6.QtCore import QSize
+from PySide6.QtCore import QSize, Qt
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QMenu
 
@@ -13,14 +13,21 @@ from desk_rain.core.alerts import Alert
 from desk_rain.core.models import ForecastQuery, Units, WeatherReport, make_location
 from desk_rain.core.weather_client import parse_forecast
 from desk_rain.gui.card_painter import CARD_SIZE, day_column_at, day_column_rect, render_card
+from desk_rain.gui.detail_layout import detail_layout
 from desk_rain.gui.detail_painter import (
     chart_layout,
     labelled_hours,
-    render_banner,
     render_chart,
+    render_foreground,
+    render_frame,
 )
 from desk_rain.gui.detail_view_model import to_detail_view_model
-from desk_rain.gui.detail_window import build_detail_window, show_details
+from desk_rain.gui.detail_window import (
+    build_detail_window,
+    show_place_name,
+    show_window_state,
+    toggle_maximized,
+)
 from desk_rain.gui.menu import SEPARATOR, MenuItem, fill_menu
 from desk_rain.gui.scene import DayPhase, Precipitation, SceneSpec
 from desk_rain.gui.tray import temperature_icon
@@ -145,20 +152,68 @@ def detail_report(load_fixture) -> WeatherReport:
     return WeatherReport(make_location(39.74, -104.99, city="Denver"), forecast)
 
 
+SIZE = QSize(1100, 900)
+
+
+def _detail(report, day):
+    vm = to_detail_view_model(ViewState(report=report), day)
+    return vm, detail_layout(SIZE.width(), SIZE.height(), len(vm.days), len(vm.tiles))
+
+
 @pytest.mark.parametrize("day", [None, date(2026, 12, 29)])
-def test_banner_and_chart_render(qapp, detail_report, day) -> None:
-    vm = to_detail_view_model(ViewState(report=detail_report), day)
-    size = QSize(900, 180)
+def test_detail_frames_render(qapp, detail_report, day) -> None:
+    vm, layout = _detail(detail_report, day)
 
-    banner = render_banner(vm, 2.0, size, 1.5)
-    chart = render_chart(vm, size, 1.5)
+    foreground = render_foreground(vm, layout, SIZE, 1.5)
+    frame = render_frame(vm.scene, 2.0, foreground, SIZE, 1.5)
 
-    assert banner.size() == size * 1.5 and chart.size() == size * 1.5
-    assert _pixel(banner, 700, 90).alpha() == 255  # the sky fills the banner
-    painted = sum(
-        _pixel(chart, x, y).alpha() > 0 for x in range(0, 1350, 9) for y in range(0, 270, 9)
-    )
-    assert painted > 50  # a curve and labels, at least
+    assert foreground.size() == frame.size() == SIZE * 1.5
+    # The foreground is see-through between panels; the frame (sky included) is opaque.
+    assert _pixel(foreground, 30, 300).alpha() == 0 or layout.hero[1] > 200
+    assert all(_pixel(frame, x, y).alpha() == 255 for x, y in [(5, 5), (1640, 1340)])
+    day_x, day_y, _, _ = layout.days[0]
+    assert _pixel(foreground, round((day_x + 30) * 1.5), round((day_y + 4) * 1.5)).alpha() > 0
+
+
+def test_sky_is_shaded_deeper_at_the_bottom(qapp, detail_report) -> None:
+    vm, layout = _detail(detail_report, None)
+    clear = SceneSpec(DayPhase.DAY, 0, Precipitation.NONE, 0, 0)
+    empty = render_foreground(replace(vm, days=(), tiles=(), temperature="", condition="",
+                                      summary="", when="", updated=""), layout, SIZE, 1.0)  # fmt: skip
+    frame = render_frame(clear, 0, empty, SIZE, 1.0)
+
+    def brightness(y: int) -> int:
+        colour = _pixel(frame, 20, y)
+        return colour.red() + colour.green() + colour.blue()
+
+    assert brightness(890) < brightness(5)
+
+
+def test_cross_fade_blends_the_old_and_new_skies(qapp, detail_report) -> None:
+    vm, layout = _detail(detail_report, None)
+    foreground = render_foreground(vm, layout, SIZE, 1.0)
+    night = SceneSpec(DayPhase.NIGHT, 0, Precipitation.NONE, 0, 0)
+    day = SceneSpec(DayPhase.DAY, 0, Precipitation.NONE, 0, 0)
+
+    def top_blue(progress: float) -> int:
+        frame = render_frame(
+            day, 0, foreground, SIZE, 1.0, previous=(night, foreground), progress=progress
+        )
+        return _pixel(frame, 600, 6).blue()
+
+    assert top_blue(0.0) < top_blue(0.5) < top_blue(1.0)
+
+
+def test_hovered_day_is_highlighted(qapp, detail_report) -> None:
+    vm, layout = _detail(detail_report, None)
+    foreground = render_foreground(vm, layout, SIZE, 1.0)
+    box = layout.days[1]
+    x, y = round(box[0] + 6), round(box[1] + box[3] - 6)
+
+    plain = render_frame(vm.scene, 0, foreground, SIZE, 1.0)
+    hovered = render_frame(vm.scene, 0, foreground, SIZE, 1.0, hover=box)
+
+    assert _pixel(hovered, x, y).lightness() > _pixel(plain, x, y).lightness()
 
 
 def test_wet_hours_get_rain_bars(qapp, detail_report) -> None:
@@ -184,21 +239,28 @@ def test_chart_with_no_hours_is_blank(qapp) -> None:
     assert _pixel(chart, 150, 50).alpha() == 0
 
 
-def test_detail_window_fills_from_the_view_model(qtbot, detail_report) -> None:
+def test_detail_window_is_borderless_with_its_own_controls(qtbot) -> None:
     widgets = build_detail_window()
     qtbot.addWidget(widgets.window)
-    vm = to_detail_view_model(ViewState(report=detail_report), date(2026, 12, 29))
+    widgets.window.show()
 
-    show_details(widgets, vm)
+    assert widgets.window.windowFlags() & Qt.WindowType.FramelessWindowHint
+    assert widgets.maximize_button.toolTip() == "Maximize"
+    toggle_maximized(widgets)
+    qtbot.waitUntil(widgets.window.isMaximized, timeout=2000)
+    show_window_state(widgets)
+    assert widgets.maximize_button.toolTip() == "Restore"
 
-    assert widgets.window.windowTitle() == "desk-rain · Denver"
-    visible_days = [day for day in widgets.days if not day.button.isHidden()]
-    assert [day.name.text() for day in visible_days] == ["Today", "Tue 29"]
-    assert widgets.days[1].button.isChecked() and not widgets.days[0].button.isChecked()
-    tiles = {tile.title.text(): tile for tile in widgets.tiles}
-    assert tiles["Precipitation"].value.text() == "0.52 in"
-    assert not tiles["Humidity"].meter.isHidden()
-    assert tiles["Wind"].meter.isHidden()  # no scale for wind
+
+def test_long_place_names_are_elided(qtbot) -> None:
+    widgets = build_detail_window()
+    qtbot.addWidget(widgets.window)
+
+    name = "Llanfairpwllgwyngyllgogerychwyrndrobwllllantysiliogogogoch, GB " * 2
+    show_place_name(widgets, name)
+
+    assert len(widgets.place_button.text()) < len(name)
+    assert widgets.place_button.toolTip().startswith("Llanfair")
 
 
 @pytest.mark.parametrize(

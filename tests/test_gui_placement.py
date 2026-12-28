@@ -3,9 +3,11 @@ import pytest
 from desk_rain.gui.placement import (
     MARGIN,
     default_position,
+    read_geometry,
     read_position,
     restore_position,
     snap_to_edges,
+    write_geometry,
     write_position,
 )
 
@@ -57,3 +59,15 @@ def test_position_round_trips_and_bad_files_are_ignored(tmp_path) -> None:
 
     path.write_text("{not json", encoding="utf-8")
     assert read_position(path) is None
+
+
+def test_geometry_round_trips_and_bad_files_are_ignored(tmp_path) -> None:
+    path = tmp_path / "state" / "details.json"
+    assert read_geometry(path) is None
+
+    write_geometry(path, b"\x01\xd9\xd0\xcb geometry")
+    assert read_geometry(path) == b"\x01\xd9\xd0\xcb geometry"
+
+    for broken in ("{not json", '{"geometry": "not base64!"}', '{"other": 1}', "[]"):
+        path.write_text(broken, encoding="utf-8")
+        assert read_geometry(path) is None

@@ -40,7 +40,7 @@ def test_today_shows_the_current_conditions(report) -> None:
 
     assert vm.window_title == "desk-rain · Denver, US"
     assert (vm.temperature, vm.condition) == ("41°", "Partly cloudy")
-    assert vm.when == "Now · Updated 2:15 PM MST"
+    assert (vm.when, vm.updated) == ("Now", "Updated 2:15 PM MST")
     assert vm.summary == "Feels like 36°  ·  H 44°  L 24°"
     assert [(day.label, day.high, day.low, day.precipitation) for day in vm.days] == [
         ("Today", "44°", "24°", ""),  # no chance at all: nothing shown

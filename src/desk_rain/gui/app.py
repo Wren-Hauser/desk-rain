@@ -7,6 +7,7 @@ and the UI never freezes.
 """
 
 import sys
+import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from datetime import date
@@ -14,7 +15,7 @@ from functools import partial
 from pathlib import Path
 
 import httpx
-from PySide6.QtCore import QPoint, Qt, QThreadPool, QTimer
+from PySide6.QtCore import QByteArray, QPoint, Qt, QThreadPool, QTimer
 from PySide6.QtGui import QCursor, QKeySequence, QShortcut
 from PySide6.QtWidgets import QApplication, QMenu, QMessageBox, QSystemTrayIcon
 
@@ -48,16 +49,20 @@ from desk_rain.gui.animation import start_animation
 from desk_rain.gui.background import run_in_background
 from desk_rain.gui.card_painter import CARD_SIZE, day_column_at
 from desk_rain.gui.detail_animation import start_detail_animation
+from desk_rain.gui.detail_layout import Edge, box_at, detail_layout, edges_at
 from desk_rain.gui.detail_view_model import DAYS_FETCHED, to_detail_view_model
 from desk_rain.gui.detail_window import DetailWindowWidgets, build_detail_window
 from desk_rain.gui.menu import SEPARATOR, MenuItem, fill_menu
 from desk_rain.gui.placement import (
     Point,
+    read_geometry,
     read_position,
     restore_position,
     snap_to_edges,
+    write_geometry,
     write_position,
 )
+from desk_rain.gui.places import PlaceAction, PlaceChoice, place_choices, same_place
 from desk_rain.gui.settings_dialog import build_settings_dialog, settings_updates
 from desk_rain.gui.tray import build_tray, notify, show_on_tray
 from desk_rain.gui.view_model import ViewState, to_view_model
@@ -90,6 +95,9 @@ class Services:
     search_places: Callable[[str], tuple[Location, ...]]
     load_position: Callable[[], Point | None]
     save_position: Callable[[Point], None]
+    # The detail window's size, position and maximised state (Qt's saveGeometry bytes)
+    load_detail_geometry: Callable[[], bytes | None]
+    save_detail_geometry: Callable[[bytes], None]
 
 
 @dataclass(frozen=True, slots=True)
@@ -118,18 +126,11 @@ class Controller:
     open_details: Callable[[int | None], None]  # day index; None: today
     select_day: Callable[[int], None]
     click_card: Callable[[int, int], None]  # (x, y) within the card
+    click_details: Callable[[int, int], None]  # (x, y) within the detail window
+    place_menu_items: Callable[[], tuple[MenuItem, ...]]  # what the place button offers
+    toggle_window: Callable[[], None]  # the tray icon's click: show or hide desk-rain
     menu_items: Callable[[], tuple[MenuItem, ...]]
     state: Callable[[], AppState]
-
-
-def same_place(a: Location | None, b: Location | None) -> bool:
-    """Pure: whether two locations are the same place (coordinates to ~10 m)."""
-    if a is None or b is None:
-        return a is b
-    return (round(a.latitude, 4), round(a.longitude, 4)) == (
-        round(b.latitude, 4),
-        round(b.longitude, 4),
-    )
 
 
 def create_controller(
@@ -168,6 +169,7 @@ def create_controller(
         view_model = to_view_model(new_state.view)
         animator.show(view_model)
         detail_animator.show(to_detail_view_model(new_state.view, new_state.detail_day))
+        refresh_place_button()
         if tray is not None:
             show_on_tray(tray, view_model)
 
@@ -250,16 +252,57 @@ def create_controller(
         index = days.index(current) if current in days else 0
         select_day(min(len(days) - 1, max(0, index + step)))
 
+    def details_open() -> bool:
+        return details.window.isVisible()
+
+    def surface():
+        """Whichever window is on show, to anchor dialogs and pop-ups to."""
+        return details.window if details_open() else widgets.window
+
     def open_details(index: int | None = None) -> None:
+        """Show the detail window (on ``index``'s day, or today) in place of the card."""
         if index is None:
             set_state(replace(state(), detail_day=None))
         else:
             select_day(index)
-        if not details.window.isVisible():
-            # Open on the card's screen; after that the window stays where the user puts it.
-            details_window.centre_on(details, card.available_area(widgets))
+        if not details_open():
+            # Where the user last left it; the first time, centred on the card's screen.
+            saved = services.load_detail_geometry()
+            if saved is None or not details.window.restoreGeometry(QByteArray(saved)):
+                details_window.centre_on(details, card.available_area(widgets))
         details_window.reveal_details(details)
+        widgets.window.hide()  # one view at a time: the card returns when the window goes
         detail_animator.redraw_now()  # no blank frame while the timer wakes up
+
+    def close_details() -> None:
+        details.window.hide()  # the window's visibility signal brings the card back
+
+    def remember_details_geometry() -> None:
+        """Save the window's size and place, unless it's minimised: Windows parks minimised
+        windows far off screen, and the last normal geometry is the one worth keeping."""
+        window = details.window
+        if not window.windowState() & Qt.WindowState.WindowMinimized:
+            services.save_detail_geometry(bytes(window.saveGeometry().data()))
+
+    def on_details_settled() -> None:
+        if details_open():
+            remember_details_geometry()
+
+    def on_details_visibility(visible: bool) -> None:
+        if not visible:
+            remember_details_geometry()  # however it closed: a last move may not be saved yet
+            widgets.window.show()
+
+    def on_details_state(window_state: Qt.WindowState) -> None:
+        """Minimising the window puts the card back instead (and closes the window)."""
+        if window_state & Qt.WindowState.WindowMinimized:
+            # Leave the state change handler first; hiding from inside it confuses Windows.
+            QTimer.singleShot(0, details.window, restore_and_close_details)
+
+    def restore_and_close_details() -> None:
+        close_details()
+        window = details.window
+        window.setWindowState(window.windowState() & ~Qt.WindowState.WindowMinimized)
 
     def click_card(x: int, y: int) -> None:
         """A click on the card opens the details: of that day, when a day column was hit."""
@@ -275,16 +318,119 @@ def create_controller(
         position = widgets.handle.mapFromGlobal(QCursor.pos())
         click_card(position.x(), position.y())
 
+    def click_details(x: int, y: int) -> None:
+        """A click in the detail window selects the day under it, if any."""
+        vm = detail_animator.state().view_model
+        if vm is None:
+            return
+        size = details.canvas.size()
+        layout = detail_layout(size.width(), size.height(), len(vm.days), len(vm.tiles))
+        index = box_at(layout.days, x, y)
+        if index is not None:
+            select_day(index)
+
+    def on_details_clicked() -> None:
+        position = details.handle.mapFromGlobal(QCursor.pos())
+        click_details(position.x(), position.y())
+
+    def on_details_escape() -> None:
+        if details.search_field.isVisible():
+            details_window.hide_place_search(details)
+        else:
+            close_details()
+
+    # --- Place menu -------------------------------------------------------------------------
+
+    def place_menu_choices() -> tuple[tuple[PlaceChoice, ...], int]:
+        current = state()
+        report = current.view.report
+        showing = current.view.searched_location
+        home = report.location if report is not None and showing is None else None
+        return place_choices(current.config.places, current_place(), home)
+
+    def place_menu_items() -> tuple[MenuItem, ...]:
+        """The place button's menu: places to switch to (the one on show ticked), then search
+        and save/remove."""
+        choices, current = place_menu_choices()
+        return tuple(
+            (
+                SEPARATOR
+                if choice.label is None
+                else MenuItem(
+                    choice.label,
+                    partial(run_place_choice, choice),
+                    checked=index == current if choice.action is PlaceAction.SHOW else None,
+                )
+            )
+            for index, choice in enumerate(choices)
+        )
+
+    def run_place_choice(choice: PlaceChoice) -> None:
+        if choice.action is PlaceAction.SHOW:
+            show_place(choice.place)
+        elif choice.action is PlaceAction.SEARCH:
+            details_window.show_place_search(details)
+        elif choice.action is PlaceAction.SAVE:
+            save_current_place()
+        elif choice.action is PlaceAction.REMOVE:
+            forget_current_place()
+
+    def refresh_place_button() -> None:
+        """Name the place on show: a searched or saved place, or where "My location" turned out
+        to be. Until the first report arrives there's no name yet."""
+        report = state().view.report
+        place = current_place() or (report.location if report is not None else None)
+        details_window.show_place_name(
+            details, location_display_name(place) if place is not None else "My location"
+        )
+
+    # --- Borderless window: moving and resizing ---------------------------------------------
+
+    last_move_press = [-1.0]  # when the sky was last pressed, to spot a double-click
+
+    def on_details_pressed() -> None:
+        """A press by an edge resizes the window, and one on the open sky at the top moves it
+        (twice quickly: maximise or restore). The system takes over the drag from there."""
+        window = details.window
+        pointer = details.handle.mapFromGlobal(QCursor.pos())
+        x, y, width, height = (
+            pointer.x(),
+            pointer.y(),
+            details.handle.width(),
+            details.handle.height(),
+        )
+        edges = frozenset() if window.isMaximized() else edges_at(x, y, width, height)
+        vm = detail_animator.state().view_model
+        day_count, tile_count = (len(vm.days), len(vm.tiles)) if vm is not None else (0, 0)
+        on_sky = box_at((detail_layout(width, height, day_count, tile_count).drag,), x, y) == 0
+        if edges:
+            window.windowHandle().startSystemResize(_qt_edges(edges))
+        elif on_sky:
+            now = time.monotonic()
+            if now - last_move_press[0] < QApplication.doubleClickInterval() / 1000:
+                last_move_press[0] = -1.0
+                details_window.toggle_maximized(details)
+                return
+            last_move_press[0] = now
+            window.windowHandle().startSystemMove()
+        else:
+            return
+        details.handle.setDown(False)  # the system ate the release: don't leave it pressed
+
     # --- Places -----------------------------------------------------------------------------
 
     def open_search() -> None:
-        card.show_search(widgets)
+        if details_open():
+            details_window.show_place_search(details)
+        else:
+            card.show_search(widgets)
 
     def search(text: str) -> None:
         place_name = text.strip()
         if not place_name:
             return
         card.hide_search(widgets)
+        details_window.hide_place_search(details)
         request_id = start_request()
         run_in_background(
             pool,
@@ -302,14 +448,18 @@ def create_controller(
             show_place(matches[0])
             return
         # Several places share the name (e.g. "Springfield"): let the user pick one.
-        chooser = QMenu(widgets.window)
+        anchor = surface()
+        chooser = QMenu(anchor)
         for match in matches:
             chooser.addAction(location_display_name(match), partial(show_place, match))
-        chooser.popup(widgets.window.mapToGlobal(QPoint(14, 14)))
+        offset = QPoint(24, 56) if anchor is details.window else QPoint(14, 14)
+        chooser.popup(anchor.mapToGlobal(offset))
 
     def show_place(location: Location | None) -> None:
         card.hide_search(widgets)
+        details_window.hide_place_search(details)
         widgets.search_field.clear()
+        details.search_field.clear()
         update_view(searched_location=location)
         load_weather()
 
@@ -336,8 +486,9 @@ def create_controller(
     # --- Settings ---------------------------------------------------------------------------
 
     def open_settings() -> None:
-        card.reveal(widgets)
-        dialog, read_choice = build_settings_dialog(widgets.window, state().config)
+        if not details_open():
+            card.reveal(widgets)
+        dialog, read_choice = build_settings_dialog(surface(), state().config)
 
         def save() -> None:
             config = save_settings(partial(services.save_config, settings_updates(read_choice())))
@@ -351,7 +502,7 @@ def create_controller(
         save_settings(partial(services.save_config, {("desktop", "always_on_top"): on_top}))
 
     def show_about() -> None:
-        QMessageBox.about(widgets.window, "About desk-rain", ABOUT_HTML)
+        QMessageBox.about(surface(), "About desk-rain", ABOUT_HTML)
 
     # --- Menu -------------------------------------------------------------------------------
 
@@ -381,7 +532,7 @@ def create_controller(
                 ),
             ]
 
-        visible = widgets.window.isVisible()
+        visible = widgets.window.isVisible() or details_open()
         window_items = [MenuItem("Hide" if visible else "Show", toggle_window)] if tray else []
         return (
             MenuItem("Details…", partial(open_details, None)),
@@ -402,7 +553,9 @@ def create_controller(
         )
 
     def toggle_window() -> None:
-        if widgets.window.isVisible():
+        if details_open():
+            close_details()  # back to the card
+        elif widgets.window.isVisible():
             widgets.window.hide()
         else:
             card.reveal(widgets)
@@ -447,9 +600,32 @@ def create_controller(
     refresh = QShortcut(QKeySequence(QKeySequence.StandardKey.Refresh), widgets.window)
     refresh.activated.connect(partial(load_weather, True))
     widgets.handle.clicked.connect(on_card_clicked)
-    details.day_group.idClicked.connect(select_day)
+    details.handle.clicked.connect(on_details_clicked)
+    details.handle.customContextMenuRequested.connect(
+        lambda position: widgets.menu.popup(details.handle.mapToGlobal(position))
+    )
+    details.handle.pressed.connect(on_details_pressed)
+    details.place_menu.aboutToShow.connect(
+        lambda: fill_menu(details.place_menu, place_menu_items())
+    )
+    details.search_field.returnPressed.connect(lambda: search(details.search_field.text()))
+    details.minimize_button.clicked.connect(close_details)  # "minimising" goes back to the card
+    details.maximize_button.clicked.connect(partial(details_window.toggle_maximized, details))
+    details.close_button.clicked.connect(close_details)
+    details.window.winId()  # create the native window now, so its signals exist
+    details_window.round_corners(details)
+    details.window.windowHandle().visibleChanged.connect(on_details_visibility)
+    details.window.windowHandle().windowStateChanged.connect(on_details_state)
+    details.window.windowHandle().windowStateChanged.connect(
+        lambda _: details_window.show_window_state(details)
+    )
+    # Remember the window's geometry once a move, resize or maximise has settled.
+    details_settle = QTimer(details.window, singleShot=True, interval=SETTLE_MS)
+    details_settle.timeout.connect(on_details_settled)
+    for changed in ("xChanged", "yChanged", "widthChanged", "heightChanged", "windowStateChanged"):
+        getattr(details.window.windowHandle(), changed).connect(details_settle.start)
     for keys, action in (
-        (QKeySequence.StandardKey.Cancel, details.window.hide),
+        (QKeySequence.StandardKey.Cancel, on_details_escape),
         (QKeySequence.StandardKey.Refresh, partial(load_weather, True)),
         (Qt.Key.Key_Left, partial(step_day, -1)),
         (Qt.Key.Key_Right, partial(step_day, 1)),
@@ -479,9 +655,27 @@ def create_controller(
         open_details,
         select_day,
         click_card,
+        click_details,
+        place_menu_items,
+        toggle_window,
         menu_items,
         state,
     )
+
+
+_QT_EDGES = {
+    Edge.LEFT: Qt.Edge.LeftEdge,
+    Edge.TOP: Qt.Edge.TopEdge,
+    Edge.RIGHT: Qt.Edge.RightEdge,
+    Edge.BOTTOM: Qt.Edge.BottomEdge,
+}
+
+
+def _qt_edges(edges: frozenset[Edge]) -> Qt.Edge:
+    combined = Qt.Edge(0)
+    for edge in edges:
+        combined |= _QT_EDGES[edge]
+    return combined
 
 
 def production_services(
@@ -511,6 +705,7 @@ def production_services(
         )
 
     position_path = state_dir / "window.json"
+    detail_geometry_path = state_dir / "details.json"
     return Services(
         load_config=partial(load_config, config_path),
         save_config=partial(save_config_updates, config_path),
@@ -519,6 +714,8 @@ def production_services(
         search_places=partial(search_places, cached, limit=SEARCH_RESULT_LIMIT),
         load_position=partial(read_position, position_path),
         save_position=partial(write_position, position_path),
+        load_detail_geometry=partial(read_geometry, detail_geometry_path),
+        save_detail_geometry=partial(write_geometry, detail_geometry_path),
     )
 
 

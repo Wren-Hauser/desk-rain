@@ -206,6 +206,11 @@ def backdrop_colour(spec: SceneSpec) -> Rgb:
     return _mix(_scale(bottom, 0.5), _BACKDROP_BASE, 0.7)
 
 
+def blend(a: Rgb, b: Rgb, amount: float) -> Rgb:
+    """Pure: ``a`` blended ``amount`` (0..1) of the way to ``b``."""
+    return _mix(a, b, amount)
+
+
 def _mix(a: Rgb, b: Rgb, amount: float) -> Rgb:
     return (
         round(a[0] + (b[0] - a[0]) * amount),
@@ -247,10 +252,20 @@ REFERENCE_ASPECT = 320 / 220  # the card's shape, which the scene's densities we
 MAX_WIDTHS = 4
 
 
+CARD_AREA = 320 * 220
+MAX_DENSITY = 4  # particles per sky, as a multiple of the card's; bounds the cost per frame
+
+
 def widths(width: float, height: float) -> float:
     """Pure: how many card-shaped skies fit side by side (1 for the card itself). A wider sky
-    gets proportionally more particles and clouds, so it looks as busy as the card."""
+    gets proportionally more clouds and gusts, at the card's sizes."""
     return min(float(MAX_WIDTHS), max(1.0, width / (height * REFERENCE_ASPECT)))
+
+
+def density(width: float, height: float) -> float:
+    """Pure: how many cards' worth of area the sky covers (1 for the card itself). Rain, snow
+    and stars scale with it, so a big sky is as busy as the card."""
+    return min(float(MAX_DENSITY), max(1.0, width * height / CARD_AREA))
 
 
 def particle_count(spec: SceneSpec) -> int:
@@ -295,14 +310,14 @@ def streaks(spec: SceneSpec, t: float, width: float, height: float) -> list[Stre
     if spec.precipitation not in (_P.RAIN, _P.DRIZZLE, _P.SLEET):
         return []
     drizzle = spec.precipitation is _P.DRIZZLE
-    count = round(particle_count(spec) * widths(width, height))
+    count = round(particle_count(spec) * density(width, height))
     if spec.precipitation is _P.SLEET:
         count //= 2  # the other half are ice pellets, see flakes()
     # Horizontal movement per unit fallen: always a slight lean, more with wind, its way.
     slant = math.copysign(0.08, spec.wind) + 0.6 * spec.wind
     result = []
     # One big pool: seeds are drawn in sequence, so the card's first ones never change.
-    for seed in seeds(MAX_PARTICLES * MAX_WIDTHS, salt=1)[:count]:
+    for seed in seeds(MAX_PARTICLES * MAX_DENSITY, salt=1)[:count]:
         speed = (380 if drizzle else 560 + 260 * spec.intensity) * (0.75 + 0.5 * seed.speed)
         length = (7 if drizzle else 12 + 14 * spec.intensity) * (0.7 + 0.6 * seed.speed)
         y = _wrap(seed.y, speed * t, height, length)
@@ -315,8 +330,8 @@ def streaks(spec: SceneSpec, t: float, width: float, height: float) -> list[Stre
 def flakes(spec: SceneSpec, t: float, width: float, height: float) -> list[Flake]:
     if spec.precipitation not in (_P.SNOW, _P.HAIL, _P.SLEET):
         return []
-    count = round(particle_count(spec) * widths(width, height))
-    pool = seeds(MAX_PARTICLES * MAX_WIDTHS, salt=2)
+    count = round(particle_count(spec) * density(width, height))
+    pool = seeds(MAX_PARTICLES * MAX_DENSITY, salt=2)
     result = []
     if spec.precipitation is _P.SNOW:
         for seed in pool[:count]:
@@ -412,7 +427,7 @@ def stars(spec: SceneSpec, t: float, width: float, height: float) -> list[Star]:
             0.6 + 0.9 * seed.speed,
             visible * (0.35 + 0.65 * (0.5 + 0.5 * math.sin(t * (0.8 + seed.speed) + seed.phase))),
         )
-        for seed in seeds(45 * MAX_WIDTHS, salt=5)[: round(45 * widths(width, height))]
+        for seed in seeds(45 * MAX_DENSITY, salt=5)[: round(45 * density(width, height))]
     ]
 
 

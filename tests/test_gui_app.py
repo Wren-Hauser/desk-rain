@@ -6,7 +6,7 @@ from dataclasses import replace
 from datetime import date
 
 import pytest
-from PySide6.QtCore import Qt, QThreadPool
+from PySide6.QtCore import QRect, QSize, Qt, QThreadPool
 from PySide6.QtWidgets import QDialog, QMenu
 
 from desk_rain.core.air_quality import AIR_QUALITY_URL
@@ -16,10 +16,12 @@ from desk_rain.core.location import IPINFO_URL
 from desk_rain.core.models import ForecastQuery, Units, WeatherReport, make_location
 from desk_rain.core.weather_client import FORECAST_URL, parse_forecast
 from desk_rain.gui import main_window as card
-from desk_rain.gui.app import Services, create_controller, production_services, same_place
-from desk_rain.gui.detail_view_model import DAYS_FETCHED
+from desk_rain.gui.app import Services, create_controller, production_services
+from desk_rain.gui.detail_layout import detail_layout
+from desk_rain.gui.detail_view_model import DAYS_FETCHED, to_detail_view_model
 from desk_rain.gui.detail_window import build_detail_window
 from desk_rain.gui.placement import MARGIN
+from desk_rain.gui.places import same_place
 
 DENVER = make_location(39.74, -104.99, city="Denver", country="US")
 PARIS_FR = make_location(48.85, 2.35, city="Paris", country="FR")
@@ -47,6 +49,7 @@ def world(forecast):
         "fail_with": None,
         "forecast": forecast,
         "position": None,
+        "detail_geometry": None,
     }
 
 
@@ -83,6 +86,9 @@ def services(world) -> Services:
     def save_position(position):
         world["position"] = position
 
+    def save_detail_geometry(geometry):
+        world["detail_geometry"] = geometry
+
     return Services(
         lambda: world["config"],
         save_config,
@@ -91,6 +97,8 @@ def services(world) -> Services:
         search_places,
         lambda: world["position"],
         save_position,
+        lambda: world["detail_geometry"],
+        save_detail_geometry,
     )
 
 
@@ -291,31 +299,180 @@ def detail_app(qtbot, make_app, world, load_fixture):
     return widgets, details, controller
 
 
-def _tile_values(details) -> dict:
-    return {tile.title.text(): tile.value.text() for tile in details.tiles}
+def _click_at(controller, box) -> None:
+    """Click the middle of a box. (The handle reads the click from the cursor, which offscreen
+    test clicks don't move, so this goes in one step later.)"""
+    x, y, width, height = box
+    controller.click_details(round(x + width / 2), round(y + height / 2))
 
 
-def test_details_open_on_today_from_the_menu(qtbot, detail_app) -> None:
-    _, details, controller = detail_app
+def _place_menu(controller) -> dict:
+    """The place button's menu items by label (separators left out)."""
+    return {item.text: item for item in controller.place_menu_items() if item.text}
+
+
+def _pick(controller, label: str) -> None:
+    items = _place_menu(controller)
+    assert label in items, list(items)
+    items[label].on_trigger()
+
+
+def test_details_open_on_today_from_the_menu_in_place_of_the_card(qtbot, detail_app) -> None:
+    widgets, details, controller = detail_app
 
     _menu(controller)["Details…"].on_trigger()
 
-    assert details.window.isVisible()
+    assert details.window.isVisible() and not widgets.window.isVisible()
     assert controller.state().detail_day is None
     assert details.window.windowTitle() == "desk-rain · Denver, US"
-    assert details.days[0].button.isChecked()
-    assert not details.banner.pixmap().isNull() and not details.chart.pixmap().isNull()
+    assert not details.canvas.pixmap().isNull()
 
 
 def test_clicking_a_day_shows_it(qtbot, detail_app) -> None:
     _, details, controller = detail_app
     controller.open_details(None)
+    vm = to_detail_view_model(controller.state().view, None)
+    size = details.canvas.size()
+    layout = detail_layout(size.width(), size.height(), len(vm.days), len(vm.tiles))
 
-    qtbot.mouseClick(details.days[1].button, Qt.MouseButton.LeftButton)
-
+    _click_at(controller, layout.days[1])
     assert controller.state().detail_day == TOMORROW
-    qtbot.waitUntil(lambda: _tile_values(details)["Precipitation"] == "0.52 in", timeout=2000)
-    assert details.days[1].button.isChecked()
+
+    _click_at(controller, layout.hero)  # not a day: nothing changes
+    assert controller.state().detail_day == TOMORROW
+
+
+def test_closing_or_minimising_the_details_brings_the_card_back(qtbot, detail_app) -> None:
+    widgets, details, controller = detail_app
+
+    controller.open_details(None)
+    details.window.close()
+    qtbot.waitUntil(widgets.window.isVisible, timeout=2000)
+
+    controller.open_details(None)
+    assert not widgets.window.isVisible()
+    details.window.showMinimized()
+    qtbot.waitUntil(lambda: not details.window.isVisible(), timeout=2000)
+    assert widgets.window.isVisible()
+    assert not details.window.windowState() & Qt.WindowState.WindowMinimized  # opens normally
+
+
+# The offscreen test screen is 800x600, smaller than the window's real minimum size: Qt would
+# (rightly) squeeze a restored window to fit. These tests use a window that fits.
+SMALL = QSize(300, 200)
+
+
+def test_details_reopen_where_they_were_left(qtbot, detail_app, world) -> None:
+    _, details, controller = detail_app
+    details.window.setMinimumSize(SMALL)
+    controller.open_details(None)
+    window = details.window
+    window.setGeometry(70, 60, 560, 420)
+
+    window.close()
+    controller.open_details(None)
+
+    assert window.geometry() == QRect(70, 60, 560, 420)
+    assert world["detail_geometry"] is not None
+
+
+def test_minimising_keeps_the_last_normal_geometry(qtbot, detail_app, world) -> None:
+    _, details, controller = detail_app
+    details.window.setMinimumSize(SMALL)
+    controller.open_details(None)
+    details.window.setGeometry(80, 40, 540, 400)
+    qtbot.waitUntil(lambda: world["detail_geometry"] is not None, timeout=2000)  # settled
+    saved = world["detail_geometry"]
+
+    details.window.showMinimized()
+    qtbot.waitUntil(lambda: not details.window.isVisible(), timeout=2000)
+    controller.open_details(None)
+
+    assert world["detail_geometry"] == saved
+    assert details.window.geometry() == QRect(80, 40, 540, 400)
+
+
+def test_a_new_session_restores_the_saved_geometry(qtbot, detail_app, make_app) -> None:
+    _, details, controller = detail_app
+    details.window.setMinimumSize(SMALL)
+    controller.open_details(None)
+    details.window.setGeometry(90, 30, 580, 440)
+    details.window.close()
+
+    later = build_detail_window()
+    later.window.setMinimumSize(SMALL)
+    qtbot.addWidget(later.window)
+    _, later_controller = make_app(details=later)
+    later_controller.open_details(None)
+
+    assert later.window.geometry() == QRect(90, 30, 580, 440)
+
+
+def test_tray_toggle_closes_the_details(qtbot, detail_app) -> None:
+    widgets, details, controller = detail_app
+    controller.open_details(None)
+
+    controller.toggle_window()
+
+    qtbot.waitUntil(widgets.window.isVisible, timeout=2000)
+    assert not details.window.isVisible()
+
+
+def test_place_menu_switches_saves_and_removes(qtbot, detail_app, world) -> None:
+    _, details, controller = detail_app
+    controller.open_details(None)
+    assert list(_place_menu(controller)) == ["My location · Denver, US", "Search for a place…"]
+    assert details.place_button.text().strip() == "Denver, US"  # the name, not "My location"
+
+    controller.show_place(PARIS_FR)
+    _wait_idle(qtbot, controller)
+    assert details.place_button.text().strip() == "Paris, FR"
+    assert _place_menu(controller)["Paris, FR"].checked
+
+    _pick(controller, "Save Paris, FR to places")
+    assert world["config"].places == (PARIS_FR,)
+    assert details.place_button.text().strip() == "Paris, FR"  # still showing Paris
+
+    _pick(controller, "My location")  # named only once it's the place on show
+    _wait_idle(qtbot, controller)
+    assert controller.state().view.searched_location is None
+    assert details.place_button.text().strip() == "Denver, US"
+    assert _place_menu(controller)["My location · Denver, US"].checked
+
+    _pick(controller, "Paris, FR")
+    _wait_idle(qtbot, controller)
+    _pick(controller, "Remove Paris, FR from places")
+    assert world["config"].places == ()
+
+
+def test_place_menu_searches_in_the_window(qtbot, detail_app) -> None:
+    widgets, details, controller = detail_app
+    controller.open_details(None)
+
+    _pick(controller, "Search for a place…")
+    assert details.search_field.isVisible() and not details.place_button.isVisible()
+    qtbot.keyClicks(details.search_field, "Denver")
+    qtbot.keyClick(details.search_field, Qt.Key.Key_Return)
+    _wait_idle(qtbot, controller)
+
+    assert details.place_button.isVisible() and not details.search_field.isVisible()
+    assert controller.state().view.searched_location == DENVER
+    assert not widgets.window.isVisible()  # searching here doesn't bring the card back
+
+
+def test_window_controls(qtbot, detail_app) -> None:
+    widgets, details, controller = detail_app
+
+    for button in (details.minimize_button, details.close_button):
+        controller.open_details(None)
+        qtbot.mouseClick(button, Qt.MouseButton.LeftButton)
+        qtbot.waitUntil(widgets.window.isVisible, timeout=2000)  # back to the card
+        assert not details.window.isVisible()
+
+    controller.open_details(None)
+    qtbot.mouseClick(details.maximize_button, Qt.MouseButton.LeftButton)
+    qtbot.waitUntil(details.window.isMaximized, timeout=2000)
+    assert details.maximize_button.toolTip() == "Restore"
 
 
 def test_the_chosen_day_survives_a_refresh(qtbot, detail_app) -> None:
@@ -329,7 +486,7 @@ def test_the_chosen_day_survives_a_refresh(qtbot, detail_app) -> None:
 
 
 def test_arrow_keys_step_through_days_and_escape_closes(qtbot, detail_app) -> None:
-    _, details, controller = detail_app
+    widgets, details, controller = detail_app
     controller.open_details(None)
     details.window.activateWindow()  # shortcuts only fire in the active window
     qtbot.waitUntil(details.window.isActiveWindow, timeout=2000)
@@ -343,6 +500,7 @@ def test_arrow_keys_step_through_days_and_escape_closes(qtbot, detail_app) -> No
         assert controller.state().detail_day == expected
     qtbot.keyClick(details.window, Qt.Key.Key_Escape)
     assert not details.window.isVisible()
+    qtbot.waitUntil(widgets.window.isVisible, timeout=2000)
 
 
 def test_clicking_the_card_opens_the_details(qtbot, detail_app) -> None:

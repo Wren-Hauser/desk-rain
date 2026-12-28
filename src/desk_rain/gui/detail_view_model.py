@@ -95,7 +95,8 @@ class DetailViewModel:
     # Banner
     scene: SceneSpec
     location: str
-    when: str  # "Now · Updated 2:15 PM MST", or "Tuesday, December 29"
+    when: str  # "Now", or "Tuesday, December 29"
+    updated: str  # "Updated 2:15 PM MST"
     temperature: str  # now for today, the high for later days
     condition: str
     summary: str  # "Feels like 36°  ·  H 48°  L 22°"
@@ -135,6 +136,7 @@ def to_detail_view_model(state: ViewState, selected: date | None) -> DetailViewM
             scene=IDLE_SCENE,
             location="",
             when="",
+            updated="",
             temperature=NO_VALUE,
             condition="",
             summary="",
@@ -160,7 +162,7 @@ def to_detail_view_model(state: ViewState, selected: date | None) -> DetailViewM
     if data.current is not None:
         banner = (
             scene_for(current, day),
-            f"Now · Updated {format_clock_time(current.observed_at, with_zone=True)}",
+            "Now",
             format_degrees(current.temperature),
             describe_weather_code(current.weather_code),
             f"Feels like {format_degrees(current.apparent_temperature)}  ·  {high_low}",
@@ -182,6 +184,7 @@ def to_detail_view_model(state: ViewState, selected: date | None) -> DetailViewM
         scene=scene,
         location=location,
         when=when,
+        updated=f"Updated {format_clock_time(current.observed_at, with_zone=True)}",
         temperature=temperature,
         condition=condition,
         summary=summary,
