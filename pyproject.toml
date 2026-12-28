@@ -1,0 +1,43 @@
+[project]
+name = "desk-rain"
+version = "0.1.0"
+description = "Desktop weather app powered by the Open-Meteo API."
+readme = "README.md"
+requires-python = ">=3.14"
+dependencies = [
+    "httpx>=0.29.0",
+]
+
+[project.scripts]
+desk-rain = "desk_rain.cli.main:main"
+
+[build-system]
+requires = ["uv_build>=0.11,<0.12"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "black>=26.12.0",
+    "pytest>=9.2.0",
+    "respx>=0.23.1",
+    "ruff>=0.17.8",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = ["-ra", "--strict-markers"]
+
+[tool.black]
+line-length = 100
+target-version = ["py314"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py314"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+# pycodestyle, pyflakes, isort, bugbear, pyupgrade, simplify, naming
+select = ["E", "W", "F", "I", "B", "UP", "SIM", "N"]
+# Line length is Black's job; avoid double-reporting.
+ignore = ["E501"]

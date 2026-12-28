@@ -37,13 +37,13 @@ Rules:
 
 ## Phase 0: Project setup
 
-- [ ] `git init` and add a `.gitignore` (`.venv/`, `__pycache__/`, `.idea/workspace.xml`, etc.)
-- [ ] `uv init --package` and switch to a `src/` layout. Set `requires-python = ">=3.14"`
-- [ ] Runtime dependency: `httpx`
-- [ ] Dev dependencies: `pytest`, `respx` (mocks httpx), `ruff` (lint), `black` (format, matching the PyCharm config)
-- [ ] Console entry point: `[project.scripts] desk-rain = "desk_rain.cli.main:main"`
-- [ ] Remove the PyCharm sample `main.py`
-- [ ] Update `CLAUDE.md` with the real commands (`uv run desk-rain`, `uv run pytest`, `uv run ruff check .`)
+- [x] `git init` and add a `.gitignore` (`.venv/`, `__pycache__/`, `.idea/workspace.xml`, etc.)
+- [x] `uv init --package` and switch to a `src/` layout. Set `requires-python = ">=3.14"`
+- [x] Runtime dependency: `httpx`
+- [x] Dev dependencies: `pytest`, `respx` (mocks httpx), `ruff` (lint), `black` (format, matching the PyCharm config)
+- [x] Console entry point: `[project.scripts] desk-rain = "desk_rain.cli.main:main"`
+- [x] Remove the PyCharm sample `main.py`
+- [x] Update `CLAUDE.md` with the real commands (`uv run desk-rain`, `uv run pytest`, `uv run ruff check .`)
 
 ## Phase 1: Current weather in the CLI (MVP)
 
