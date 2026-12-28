@@ -90,3 +90,10 @@ def test_pressing_and_moving_drags_the_card(qtbot, monkeypatch) -> None:
     pointer[0] = (900, 900)
     qtbot.wait(50)
     assert card.window_position(widgets) == (310, 250)  # released: no longer following
+
+
+@pytest.mark.parametrize(
+    ("release", "dragged"), [((100, 100), False), ((103, 97), False), ((105, 100), True)]
+)
+def test_small_movements_are_still_clicks(release, dragged) -> None:
+    assert card.is_drag((100, 100), release) is dragged

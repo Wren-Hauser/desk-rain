@@ -11,6 +11,7 @@ Layers, bottom to top, all in one grid cell:
 
 import ctypes
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from PySide6.QtCore import QEasingCurve, QPoint, QPropertyAnimation, QRect, Qt, QTimer
@@ -23,6 +24,7 @@ from desk_rain.gui.placement import Point, Rect
 
 _BASE_FLAGS = Qt.WindowType.FramelessWindowHint | Qt.WindowType.Tool  # Tool: no taskbar button
 DRAG_FOLLOW_MS = 8  # how often the card catches up with the pointer while dragged (~120 Hz)
+CLICK_SLOP = 4  # pixels the pointer may move between press and release and still be a click
 
 _SEARCH_STYLE = """
 QLineEdit {
@@ -45,6 +47,9 @@ class MainWindowWidgets:
     handle: QPushButton
     search_field: QLineEdit
     menu: QMenu  # filled by the controller each time it opens; the tray shares it
+    # Whether the last press of ``handle`` moved the card. The button's ``clicked`` fires
+    # after a drag too, so a click handler checks this first.
+    was_dragged: Callable[[], bool]
 
 
 def build_main_window() -> MainWindowWidgets:
@@ -63,8 +68,8 @@ def build_main_window() -> MainWindowWidgets:
     handle.setStyleSheet("QPushButton { background: transparent; border: none; }")
     handle.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
     handle.setCursor(Qt.CursorShape.OpenHandCursor)
-    handle.setToolTip("Drag to move · Right-click for options")
-    _enable_dragging(window, handle)
+    handle.setToolTip("Click for details · Drag to move · Right-click for options")
+    was_dragged = _enable_dragging(window, handle)
 
     search_field = QLineEdit(placeholderText="Search for a place, then press Enter")
     search_field.setStyleSheet(_SEARCH_STYLE)
@@ -77,7 +82,7 @@ def build_main_window() -> MainWindowWidgets:
     layout.addWidget(handle, 0, 0)
     layout.addWidget(search_field, 0, 0, Qt.AlignmentFlag.AlignTop)
 
-    return MainWindowWidgets(window, canvas, handle, search_field, QMenu(window))
+    return MainWindowWidgets(window, canvas, handle, search_field, QMenu(window), was_dragged)
 
 
 def show_frame(widgets: MainWindowWidgets, frame: QPixmap) -> None:
@@ -163,8 +168,13 @@ def pointer_position() -> Point:
     return position.x(), position.y()
 
 
-def _enable_dragging(window: QWidget, handle: QPushButton) -> None:
-    """Move the window with the pointer from press to release.
+def is_drag(press: Point, release: Point) -> bool:
+    """Pure: whether the pointer moved far enough between press and release to be a drag."""
+    return max(abs(release[0] - press[0]), abs(release[1] - press[1])) > CLICK_SLOP
+
+
+def _enable_dragging(window: QWidget, handle: QPushButton) -> Callable[[], bool]:
+    """Move the window with the pointer from press to release. Returns ``was_dragged``.
 
     The card follows the pointer itself rather than handing the drag to the OS
     (``startSystemMove``): on Windows that silently does nothing for a frameless, translucent
@@ -172,6 +182,8 @@ def _enable_dragging(window: QWidget, handle: QPushButton) -> None:
     so ``released`` always ends the drag, even if the pointer leaves the card.
     """
     grab_offset: list[Point | None] = [None]  # pointer minus window origin, while dragging
+    pressed_at: list[Point] = [(0, 0)]
+    dragged = [False]
     follow = QTimer(handle, interval=DRAG_FOLLOW_MS)
     follow.setTimerType(Qt.TimerType.PreciseTimer)
 
@@ -181,19 +193,26 @@ def _enable_dragging(window: QWidget, handle: QPushButton) -> None:
 
     def start() -> None:
         pointer = pointer_position()
+        pressed_at[0], dragged[0] = pointer, False
         grab_offset[0] = (pointer[0] - window.x(), pointer[1] - window.y())
         handle.setCursor(Qt.CursorShape.ClosedHandCursor)
         follow.start()
 
     def stop() -> None:
         follow.stop()
-        track()  # land exactly where the button was released
+        dragged[0] = is_drag(pressed_at[0], pointer_position())
+        if dragged[0]:
+            track()  # land exactly where the button was released
+        elif grab_offset[0] is not None:
+            # Just a click: undo any jitter so the card stays exactly where it was.
+            window.move(QPoint(*drag_target(pressed_at[0], grab_offset[0])))
         grab_offset[0] = None
         handle.setCursor(Qt.CursorShape.OpenHandCursor)
 
     follow.timeout.connect(track)
     handle.pressed.connect(start)
     handle.released.connect(stop)
+    return lambda: dragged[0]
 
 
 def _rect(geometry: QRect) -> Rect:

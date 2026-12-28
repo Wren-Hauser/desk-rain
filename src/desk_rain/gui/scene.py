@@ -94,6 +94,7 @@ _LOOK_BY_CODE: Mapping[int, _Look] = MappingProxyType(
 IDLE_SCENE = SceneSpec(DayPhase.GOLDEN, 0.3, Precipitation.NONE, 0.0, wind=0.1)
 
 GOLDEN_HOUR = timedelta(minutes=45)
+TYPICAL_WIND_SHARE = 0.7  # a day's typical wind, as a share of its maximum
 CALM_KMH, GALE_KMH = 8.0, 60.0  # wind speeds mapped to no drift / full drift
 _KMH_PER_MPH = 1.609344
 
@@ -109,6 +110,25 @@ def scene_for(current: CurrentWeather, today: DailyForecast | None = None) -> Sc
         precipitation=look.precipitation,
         intensity=look.intensity,
         wind=wind_drift(current.wind_speed, current.wind_direction_degrees, current.units),
+        fog=look.fog,
+        thunder=look.thunder,
+    )
+
+
+def scene_for_day(day: DailyForecast, units: Units) -> SceneSpec:
+    """Pure: the scene for a whole day (a future day in the detail window): its weather in
+    daylight, with a typical wind (a day's top speed would overstate it)."""
+    look = _LOOK_BY_CODE.get(day.weather_code, _Look(0.5))
+    wind = 0.0
+    if day.wind_speed_max is not None:
+        typical = TYPICAL_WIND_SHARE * day.wind_speed_max
+        wind = wind_drift(typical, day.wind_direction_dominant or 270, units)
+    return SceneSpec(
+        phase=DayPhase.DAY,
+        cloud_cover=look.cloud_cover,
+        precipitation=look.precipitation,
+        intensity=look.intensity,
+        wind=wind,
         fog=look.fog,
         thunder=look.thunder,
     )
@@ -176,6 +196,16 @@ def cloud_colour(spec: SceneSpec) -> Rgb:
     return _scale(base[spec.phase], 1.0 - heavy)
 
 
+_BACKDROP_BASE: Rgb = (14, 20, 30)
+
+
+def backdrop_colour(spec: SceneSpec) -> Rgb:
+    """Pure: a deep background for content under the sky: dark enough for white text, but
+    tinted by the sky so the whole window feels like the weather."""
+    _, bottom = sky_gradient(spec)
+    return _mix(_scale(bottom, 0.5), _BACKDROP_BASE, 0.7)
+
+
 def _mix(a: Rgb, b: Rgb, amount: float) -> Rgb:
     return (
         round(a[0] + (b[0] - a[0]) * amount),
@@ -213,6 +243,14 @@ def seeds(count: int, salt: int) -> tuple[Seed, ...]:
 
 
 MAX_PARTICLES = 220
+REFERENCE_ASPECT = 320 / 220  # the card's shape, which the scene's densities were tuned for
+MAX_WIDTHS = 4
+
+
+def widths(width: float, height: float) -> float:
+    """Pure: how many card-shaped skies fit side by side (1 for the card itself). A wider sky
+    gets proportionally more particles and clouds, so it looks as busy as the card."""
+    return min(float(MAX_WIDTHS), max(1.0, width / (height * REFERENCE_ASPECT)))
 
 
 def particle_count(spec: SceneSpec) -> int:
@@ -257,13 +295,14 @@ def streaks(spec: SceneSpec, t: float, width: float, height: float) -> list[Stre
     if spec.precipitation not in (_P.RAIN, _P.DRIZZLE, _P.SLEET):
         return []
     drizzle = spec.precipitation is _P.DRIZZLE
-    count = particle_count(spec)
+    count = round(particle_count(spec) * widths(width, height))
     if spec.precipitation is _P.SLEET:
         count //= 2  # the other half are ice pellets, see flakes()
     # Horizontal movement per unit fallen: always a slight lean, more with wind, its way.
     slant = math.copysign(0.08, spec.wind) + 0.6 * spec.wind
     result = []
-    for seed in seeds(MAX_PARTICLES, salt=1)[:count]:
+    # One big pool: seeds are drawn in sequence, so the card's first ones never change.
+    for seed in seeds(MAX_PARTICLES * MAX_WIDTHS, salt=1)[:count]:
         speed = (380 if drizzle else 560 + 260 * spec.intensity) * (0.75 + 0.5 * seed.speed)
         length = (7 if drizzle else 12 + 14 * spec.intensity) * (0.7 + 0.6 * seed.speed)
         y = _wrap(seed.y, speed * t, height, length)
@@ -276,8 +315,8 @@ def streaks(spec: SceneSpec, t: float, width: float, height: float) -> list[Stre
 def flakes(spec: SceneSpec, t: float, width: float, height: float) -> list[Flake]:
     if spec.precipitation not in (_P.SNOW, _P.HAIL, _P.SLEET):
         return []
-    count = particle_count(spec)
-    pool = seeds(MAX_PARTICLES, salt=2)
+    count = round(particle_count(spec) * widths(width, height))
+    pool = seeds(MAX_PARTICLES * MAX_WIDTHS, salt=2)
     result = []
     if spec.precipitation is _P.SNOW:
         for seed in pool[:count]:
@@ -308,16 +347,18 @@ class Cloud:
 
 
 def clouds(spec: SceneSpec, t: float, width: float, height: float) -> list[Cloud]:
-    count = round(1 + 6 * spec.cloud_cover) if spec.cloud_cover > 0.05 else 0
+    across = widths(width, height)
+    count = round((1 + 6 * spec.cloud_cover) * across) if spec.cloud_cover > 0.05 else 0
     drift = (5 + 32 * abs(spec.wind)) * (1 if spec.wind >= 0 else -1)
+    card_width = width / across  # clouds keep the card's size on a wider sky
     result = []
-    for index, seed in enumerate(seeds(8, salt=3)[:count]):
-        scale = width * (0.16 + 0.12 * seed.speed) * (0.8 + 0.4 * spec.cloud_cover)
+    for index, seed in enumerate(seeds(8 * MAX_WIDTHS, salt=3)[:count]):
+        scale = card_width * (0.16 + 0.12 * seed.speed) * (0.8 + 0.4 * spec.cloud_cover)
         # Farther (smaller) clouds drift more slowly, for a little parallax.
         x = _wrap(seed.x, drift * (0.6 + 0.6 * seed.speed) * t, width, scale * 1.6)
         y = height * (0.06 + 0.34 * seed.y) + 3 * math.sin(t * 0.2 + seed.phase)
         # A full overcast sky needs denser clouds; scattered ones stay light.
-        alpha = 0.35 + 0.45 * spec.cloud_cover - 0.04 * index
+        alpha = 0.35 + 0.45 * spec.cloud_cover - 0.04 * (index % 8)
         result.append(Cloud(x, y, scale, max(0.15, alpha), seed.phase))
     return result
 
@@ -337,10 +378,10 @@ def gusts(spec: SceneSpec, t: float, width: float, height: float) -> list[Gust]:
     strength = abs(spec.wind)
     if strength < 0.3:
         return []
-    count = round(2 + 7 * strength)
+    count = round((2 + 7 * strength) * widths(width, height))
     direction = 1 if spec.wind > 0 else -1
     result = []
-    for seed in seeds(10, salt=4)[:count]:
+    for seed in seeds(10 * MAX_WIDTHS, salt=4)[:count]:
         speed = (180 + 240 * strength) * (0.7 + 0.6 * seed.speed)
         length = 40 + 70 * seed.speed
         x = _wrap(seed.x, speed * t, width, length * 2)
@@ -371,7 +412,7 @@ def stars(spec: SceneSpec, t: float, width: float, height: float) -> list[Star]:
             0.6 + 0.9 * seed.speed,
             visible * (0.35 + 0.65 * (0.5 + 0.5 * math.sin(t * (0.8 + seed.speed) + seed.phase))),
         )
-        for seed in seeds(45, salt=5)
+        for seed in seeds(45 * MAX_WIDTHS, salt=5)[: round(45 * widths(width, height))]
     ]
 
 

@@ -3,11 +3,13 @@ no files)."""
 
 import threading
 from dataclasses import replace
+from datetime import date
 
 import pytest
 from PySide6.QtCore import Qt, QThreadPool
 from PySide6.QtWidgets import QDialog, QMenu
 
+from desk_rain.core.air_quality import AIR_QUALITY_URL
 from desk_rain.core.config import Config
 from desk_rain.core.errors import ConfigError, LocationNotFoundError, ServiceUnavailableError
 from desk_rain.core.location import IPINFO_URL
@@ -15,6 +17,8 @@ from desk_rain.core.models import ForecastQuery, Units, WeatherReport, make_loca
 from desk_rain.core.weather_client import FORECAST_URL, parse_forecast
 from desk_rain.gui import main_window as card
 from desk_rain.gui.app import Services, create_controller, production_services, same_place
+from desk_rain.gui.detail_view_model import DAYS_FETCHED
+from desk_rain.gui.detail_window import build_detail_window
 from desk_rain.gui.placement import MARGIN
 
 DENVER = make_location(39.74, -104.99, city="Denver", country="US")
@@ -268,6 +272,99 @@ def test_same_place_compares_coordinates() -> None:
     assert same_place(None, None) and not same_place(None, PARIS_FR)
 
 
+# --- Detail window ---------------------------------------------------------------------------
+
+TODAY, TOMORROW = date(2026, 12, 28), date(2026, 12, 29)
+
+
+@pytest.fixture
+def detail_app(qtbot, make_app, world, load_fixture):
+    world["forecast"] = parse_forecast(
+        load_fixture("forecast_detail_imperial.json"),
+        ForecastQuery(Units.IMPERIAL, daily_days=2, hourly_days=2),
+    )
+    details = build_detail_window()
+    qtbot.addWidget(details.window)
+    widgets, controller = make_app(details=details)
+    controller.load_weather(False)
+    _wait_idle(qtbot, controller)
+    return widgets, details, controller
+
+
+def _tile_values(details) -> dict:
+    return {tile.title.text(): tile.value.text() for tile in details.tiles}
+
+
+def test_details_open_on_today_from_the_menu(qtbot, detail_app) -> None:
+    _, details, controller = detail_app
+
+    _menu(controller)["Details…"].on_trigger()
+
+    assert details.window.isVisible()
+    assert controller.state().detail_day is None
+    assert details.window.windowTitle() == "desk-rain · Denver, US"
+    assert details.days[0].button.isChecked()
+    assert not details.banner.pixmap().isNull() and not details.chart.pixmap().isNull()
+
+
+def test_clicking_a_day_shows_it(qtbot, detail_app) -> None:
+    _, details, controller = detail_app
+    controller.open_details(None)
+
+    qtbot.mouseClick(details.days[1].button, Qt.MouseButton.LeftButton)
+
+    assert controller.state().detail_day == TOMORROW
+    qtbot.waitUntil(lambda: _tile_values(details)["Precipitation"] == "0.52 in", timeout=2000)
+    assert details.days[1].button.isChecked()
+
+
+def test_the_chosen_day_survives_a_refresh(qtbot, detail_app) -> None:
+    _, _, controller = detail_app
+    controller.open_details(1)
+
+    controller.load_weather(True)
+    _wait_idle(qtbot, controller)
+
+    assert controller.state().detail_day == TOMORROW
+
+
+def test_arrow_keys_step_through_days_and_escape_closes(qtbot, detail_app) -> None:
+    _, details, controller = detail_app
+    controller.open_details(None)
+    details.window.activateWindow()  # shortcuts only fire in the active window
+    qtbot.waitUntil(details.window.isActiveWindow, timeout=2000)
+
+    for key, expected in [
+        (Qt.Key.Key_Right, TOMORROW),
+        (Qt.Key.Key_Right, TOMORROW),  # already the last day
+        (Qt.Key.Key_Left, TODAY),
+    ]:
+        qtbot.keyClick(details.window, key)
+        assert controller.state().detail_day == expected
+    qtbot.keyClick(details.window, Qt.Key.Key_Escape)
+    assert not details.window.isVisible()
+
+
+def test_clicking_the_card_opens_the_details(qtbot, detail_app) -> None:
+    widgets, details, controller = detail_app
+
+    qtbot.mouseClick(widgets.handle, Qt.MouseButton.LeftButton)
+
+    assert details.window.isVisible()
+    assert controller.state().detail_day is None  # at rest the card shows no day columns
+
+
+def test_a_drag_does_not_open_the_details(qtbot, detail_app, monkeypatch) -> None:
+    widgets, details, _ = detail_app
+    pointer = iter([(100, 100), (160, 130), (160, 130), (160, 130)])
+    monkeypatch.setattr(card, "pointer_position", lambda: next(pointer, (160, 130)))
+
+    qtbot.mouseClick(widgets.handle, Qt.MouseButton.LeftButton)
+
+    assert widgets.was_dragged()
+    assert not details.window.isVisible()
+
+
 # --- Notifications ---------------------------------------------------------------------------
 
 
@@ -358,7 +455,10 @@ def test_window_snaps_to_a_nearby_corner_and_remembers_it(qtbot, app, world) -> 
 
 def test_production_services_fetch_through_the_cache(mock_api, load_fixture, http_client, tmp_path):
     ipinfo = mock_api.get(IPINFO_URL).respond(json=load_fixture("ipinfo_denver.json"))
-    forecast = mock_api.get(FORECAST_URL).respond(json=load_fixture("forecast_full_imperial.json"))
+    forecast = mock_api.get(FORECAST_URL).respond(
+        json=load_fixture("forecast_detail_imperial.json")
+    )
+    air = mock_api.get(AIR_QUALITY_URL).respond(json=load_fixture("air_quality_denver.json"))
     services = production_services(
         http_client, tmp_path / "config.toml", tmp_path / "cache", tmp_path / "state"
     )
@@ -368,10 +468,13 @@ def test_production_services_fetch_through_the_cache(mock_api, load_fixture, htt
     services.fetch_report(Config(units=Units.METRIC), None, True)
 
     assert first.location.city == "Denver"
+    assert first.air_quality.current.us_aqi == 54
     params = forecast.calls.last.request.url.params
     assert "temperature_unit" not in params  # metric
-    assert (params["forecast_hours"], params["forecast_days"]) == ("12", "5")
-    assert (ipinfo.call_count, forecast.call_count) == (2, 2)  # one cache hit, one bypass
+    # Whole days for the detail window: no forecast_hours, which would count from now.
+    assert "forecast_hours" not in params and params["forecast_days"] == str(DAYS_FETCHED)
+    # One cache hit, one bypass.
+    assert (ipinfo.call_count, forecast.call_count, air.call_count) == (2, 2, 2)
 
     services.save_position((3, 4))
     assert services.load_position() == (3, 4)

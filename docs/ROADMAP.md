@@ -1,12 +1,14 @@
 # desk-rain Roadmap
 
-desk-rain is a desktop weather app that gets its data from the [Open-Meteo](https://open-meteo.com/) API. It starts as a command-line tool and grows into a desktop GUI. A shared core, independent of any UI, sits underneath both.
+desk-rain is a desktop weather app that gets its data from the [Open-Meteo](https://open-meteo.com/) API. It started as a command-line tool and grew into a desktop GUI. A shared core, independent of any UI, sits underneath both.
+
+**Status:** Phases 0–4 are done (PRs #1–#5), plus a detail window. CI runs on every pull request (PR #6). Next up is Phase 5: packaging and distribution.
 
 ## Decisions made
 
 | Topic | Decision |
 |---|---|
-| Weather data | Open-Meteo Forecast API (`api.open-meteo.com/v1/forecast`) |
+| Weather data | Open-Meteo Forecast API (`api.open-meteo.com/v1/forecast`), plus its Air Quality API (CAMS) for the detail window. Air quality is optional: the weather shows without it |
 | Location | IP geolocation by default. The user can override it with `--city` (resolved by Open-Meteo's Geocoding API) or `--lat/--lon` |
 | Architecture | A UI-agnostic core package. The CLI and the GUI are thin front ends on top of it |
 | GUI toolkit | PySide6 (`pyside6-essentials`), used functionally: widgets built by functions, signals connected to plain functions, no Qt subclasses |
@@ -16,26 +18,41 @@ desk-rain is a desktop weather app that gets its data from the [Open-Meteo](http
 | Architecture style | Functional: frozen dataclasses with no methods, pure functions, dependencies passed in as functions |
 | Tooling | `uv` + `pyproject.toml` (with a lockfile) |
 | Units | Imperial by default, `--units metric` to switch |
+| Desktop presence | A borderless card that sits in a screen corner, with an animated sky, details on hover, and a tray icon. Stays in normal window stacking unless "Keep on top" is on |
+| CI | GitHub Actions: lint, format check and wheel build on Linux; pytest on Windows and Linux |
 
-## Target architecture
+## Architecture
 
 ```
 src/desk_rain/
   core/                 # no UI imports allowed here
-    models.py           # dataclasses: Location, CurrentWeather, Units
-    weather_client.py   # Open-Meteo forecast client
+    models.py           # frozen dataclasses: Location, CurrentWeather, Forecast, WeatherReport...
+    http.py             # FetchJson type + the one httpx-backed implementation
+    retry.py, cache.py  # FetchJson -> FetchJson wrappers
+    wiring.py           # composes get_json -> with_retry -> with_cache
+    weather_client.py   # Open-Meteo forecast: build params, parse, fetch
     geocoding.py        # city name -> Location (Open-Meteo Geocoding API)
-    location.py         # LocationProvider interface + IP / city / coordinate providers
-    wmo_codes.py        # WMO weather code -> description (+ icon key later)
-  cli/
-    main.py             # argument parsing + terminal rendering only
+    location.py         # LocationSource functions: IP / city / coordinates, and their precedence
+    service.py          # get_report(): the one entry point front ends call
+    config.py           # config.toml: strict parsing, comment-preserving writes
+    air_quality.py      # Open-Meteo Air Quality API (optional extra)
+    alerts.py           # report -> notifications (rain soon, severe weather)
+    formatting.py, wmo_codes.py, compass.py, paths.py, errors.py
+  cli/                  # argparse wiring, settings merge, plain/rich/JSON rendering
+  gui/
+    app.py              # controller + production wiring
+    view_model.py       # pure ViewState -> ViewModel
+    scene.py            # pure animated-sky geometry (no Qt)
+    detail_view_model.py  # pure (state, day) -> detail window content
+    sky_painter.py, card_painter.py, detail_painter.py, animation.py, detail_animation.py,
+    main_window.py, detail_window.py, placement.py, tray.py, menu.py, settings_dialog.py
 tests/
 ```
 
 Rules:
 - Front ends depend on `core`, and `core` never depends on a front end.
-- Every network call goes through one injected HTTP client, so tests can mock it without touching the real network.
-- Location sources share a common `LocationProvider` interface. New sources, such as the Windows Location API or a saved location, can be added later without changing callers.
+- Every network call goes through an injected `FetchJson` function, so tests can mock it without touching the real network.
+- Location sources are plain `LocationSource` functions (`() -> Location`). New sources, such as the Windows Location API, can be added without changing callers.
 
 ---
 
@@ -62,6 +79,9 @@ Updated 2:15 PM MST
 ```
 
 ### Location
+
+The provider names below are from the original plan. A later refactor made them functions (`locate_by_ip`, `search_place`, `resolve_location_source`).
+
 - [x] `IpLocationProvider`: look up approximate coordinates and a city name from the public IP over HTTPS (choice of service: see open questions)
 - [x] `CityLocationProvider`: `geocoding-api.open-meteo.com/v1/search?name=<city>&count=1`. When nothing matches, show a clear "not found" message
 - [x] `CoordinateLocationProvider`: `--lat` / `--lon`, with range checks
@@ -110,6 +130,7 @@ Updated 2:15 PM MST
 - [x] Hourly/daily forecast views and charts (on hover: 12-hour temperature curve with rain chances, 5 days)
 - [x] Notifications (rain starting soon, severe conditions), each event shown once
 - [x] Redesign: a borderless corner card with an animated sky (rain, snow, sleet, hail, wind, fog, lightning, day/golden hour/night). It snaps to screen edges and remembers its position
+- [x] Detail window: a full-size view with 7 days to click through, opened by clicking the card or one of its days. Each day has an animated banner, an hour-by-hour chart (temperature, precipitation amounts and chances), and tiles: feels like, precipitation (rain/snow amounts, hours), wind and gusts, humidity and dew point, pressure and trend, UV index, air quality (Open-Meteo/CAMS, US AQI), visibility, cloud cover, daylight and sunshine
 - [ ] Optional: Windows Location API provider for more precise location (deferred)
 
 ## Phase 5: Packaging and distribution
@@ -117,6 +138,8 @@ Updated 2:15 PM MST
 - [ ] Choose a bundler (PyInstaller, Briefcase or Nuitka) and build a Windows executable
 - [ ] Installer and Start-menu shortcut. Optional "start with Windows"
 - [x] CI: lint, test and build on push (GitHub Actions: ruff and Black, pytest on Windows and Linux, wheel build check). Building the executable comes with the bundler
+- [ ] Dependabot for GitHub Actions, so the SHA-pinned `setup-uv` gets update PRs
+- [ ] Require the CI checks before merging (branch protection on `main`)
 - [ ] Versioning and release notes. Optional auto-update
 
 ---
@@ -126,4 +149,4 @@ Updated 2:15 PM MST
 1. ~~**IP geolocation service:**~~ Decided in Phase 1: ipinfo.io (HTTPS, no token).
 2. **Open-Meteo licensing:** the free API is for **non-commercial use** with fair-use limits. If desk-rain is ever sold or distributed commercially, it needs a paid API plan.
 3. ~~**Platforms:**~~ Decided in Phase 3: Windows first, keeping the code portable.
-4. **Attribution:** Open-Meteo data is CC BY 4.0. The GUI credits it (and the Meteocons icons) in the window footer, and the README credits it too. The CLI has no `--about` yet.
+4. **Attribution:** Open-Meteo data is CC BY 4.0, and air quality comes from the Copernicus Atmosphere Monitoring Service. The GUI credits them (and the Meteocons icons) in the card's hover details, the detail window's footer and the About dialog, and the README credits them too. The CLI has no `--about` yet.

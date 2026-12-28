@@ -90,8 +90,71 @@ def test_polar_night_has_no_sunrise_or_sunset(load_fixture) -> None:
     assert (day.sunrise, day.sunset) == (None, None)
 
 
+WHOLE_DAYS = ForecastQuery(Units.IMPERIAL, daily_days=2, hourly_days=2)
+
+
+def test_whole_days_ask_for_days_not_hours() -> None:
+    params = build_forecast_params(DENVER, WHOLE_DAYS)
+
+    assert "forecast_hours" not in params  # that would count from now, not from midnight
+    assert params["forecast_days"] == 2
+    assert params["hourly"] == ",".join(HOURLY_VARIABLES)
+
+
+def test_hours_and_whole_days_cannot_be_combined() -> None:
+    with pytest.raises(ValueError, match="not both"):
+        build_forecast_params(DENVER, ForecastQuery(Units.IMPERIAL, hourly_hours=3, hourly_days=1))
+
+
+def test_hourly_days_are_trimmed_to_what_was_asked(load_fixture) -> None:
+    query = ForecastQuery(Units.IMPERIAL, daily_days=2, hourly_days=1)
+    hourly = parse_forecast(load_fixture("forecast_detail_imperial.json"), query).hourly
+
+    assert len(hourly) == 24
+    assert hourly[0].time == datetime(2026, 12, 28, 0, 0, tzinfo=MST)
+
+
+def test_parses_the_extra_detail(load_fixture) -> None:
+    forecast = parse_forecast(load_fixture("forecast_detail_imperial.json"), WHOLE_DAYS)
+    current, snowy_hour, snowy_day = forecast.current, forecast.hourly[24 + 14], forecast.daily[1]
+
+    assert (current.pressure, current.dew_point, current.cloud_cover) == (1018.9, 22.4, 40)
+    assert (current.wind_gusts, current.uv_index, current.visibility) == (17.4, 2.1, 79200.0)
+    assert (snowy_hour.precipitation, snowy_hour.weather_code, snowy_hour.cloud_cover) == (
+        0.08,
+        73,
+        95,
+    )
+    assert snowy_hour.pressure is not None and snowy_hour.wind_direction_degrees == 20
+    assert (snowy_day.precipitation_sum, snowy_day.snowfall_sum) == (0.52, 5.2)
+    assert (snowy_day.wind_gusts_max, snowy_day.uv_index_max) == (30.9, 1.2)
+    assert snowy_day.daylight == timedelta(seconds=33784.0)
+
+
+def test_showers_count_as_rain(load_fixture) -> None:
+    payload = load_fixture("forecast_detail_imperial.json")
+    payload["daily"]["rain_sum"] = [0.1, 0.0]
+    payload["daily"]["showers_sum"] = [0.05, 0.0]
+
+    assert parse_forecast(payload, WHOLE_DAYS).daily[0].rain_sum == pytest.approx(0.15)
+
+
+def test_responses_without_the_extra_detail_still_parse(load_fixture) -> None:
+    # e.g. a response cached before the extra variables were requested.
+    forecast = parse_forecast(load_fixture("forecast_full_imperial.json"), FULL)
+
+    assert forecast.current.pressure is None
+    assert forecast.hourly[0].uv_index is None
+    assert forecast.daily[0].precipitation_sum is None
+
+
 def _truncated_hourly_column(payload: dict) -> dict:
     payload["hourly"]["temperature_2m"].pop()
+    return payload
+
+
+def _truncated_extra_column(payload: dict) -> dict:
+    payload["hourly"]["uv_index"].pop()
     return payload
 
 
@@ -102,8 +165,9 @@ def _truncated_hourly_column(payload: dict) -> dict:
         ("forecast_current_imperial.json", CURRENT_ONLY, lambda p: {"current": None}),
         ("forecast_current_imperial.json", FULL, lambda p: p),  # requested sections missing
         ("forecast_full_imperial.json", FULL, _truncated_hourly_column),
+        ("forecast_detail_imperial.json", WHOLE_DAYS, _truncated_extra_column),
     ],
-    ids=["empty", "null-current", "missing-sections", "ragged-columns"],
+    ids=["empty", "null-current", "missing-sections", "ragged-columns", "ragged-extra"],
 )
 def test_malformed_payload_is_reported(load_fixture, fixture, query, corrupt) -> None:
     with pytest.raises(ServiceUnavailableError, match="unexpected response"):
