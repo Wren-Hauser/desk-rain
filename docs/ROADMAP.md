@@ -58,26 +58,26 @@ Updated 2:15 PM MST
 ```
 
 ### Location
-- [ ] `IpLocationProvider`: look up approximate coordinates and a city name from the public IP over HTTPS (choice of service: see open questions)
-- [ ] `CityLocationProvider`: `geocoding-api.open-meteo.com/v1/search?name=<city>&count=1`. When nothing matches, show a clear "not found" message
-- [ ] `CoordinateLocationProvider`: `--lat` / `--lon`, with range checks
-- [ ] Precedence: `--lat/--lon` > `--city` > IP
+- [x] `IpLocationProvider`: look up approximate coordinates and a city name from the public IP over HTTPS (choice of service: see open questions)
+- [x] `CityLocationProvider`: `geocoding-api.open-meteo.com/v1/search?name=<city>&count=1`. When nothing matches, show a clear "not found" message
+- [x] `CoordinateLocationProvider`: `--lat` / `--lon`, with range checks
+- [x] Precedence: `--lat/--lon` > `--city` > IP
 
 ### Weather
-- [ ] Call `/v1/forecast` with `current=temperature_2m,apparent_temperature,relative_humidity_2m,precipitation,weather_code,wind_speed_10m,wind_direction_10m,is_day` and `timezone=auto`
-- [ ] Unit parameters: `temperature_unit=fahrenheit`, `wind_speed_unit=mph`, `precipitation_unit=inch` (leave them out for metric)
-- [ ] Parse the response into a `CurrentWeather` dataclass, and map the WMO `weather_code` to text
-- [ ] Turn wind direction degrees into a compass point
+- [x] Call `/v1/forecast` with `current=temperature_2m,apparent_temperature,relative_humidity_2m,precipitation,weather_code,wind_speed_10m,wind_direction_10m,is_day` and `timezone=auto`
+- [x] Unit parameters: `temperature_unit=fahrenheit`, `wind_speed_unit=mph`, `precipitation_unit=inch` (leave them out for metric)
+- [x] Parse the response into a `CurrentWeather` dataclass, and map the WMO `weather_code` to text
+- [x] Turn wind direction degrees into a compass point
 
 ### CLI
-- [ ] `argparse` flags: `--city`, `--lat`, `--lon`, `--units {imperial,metric}`, `--json` (raw structured output for scripting)
-- [ ] Friendly errors and non-zero exit codes for offline, timeout, API error, and location not found
-- [ ] Request timeouts on every call (about 5 s)
+- [x] `argparse` flags: `--city`, `--lat`, `--lon`, `--units {imperial,metric}`, `--json` (raw structured output for scripting)
+- [x] Friendly errors and non-zero exit codes for offline, timeout, API error, and location not found
+- [x] Request timeouts on every call (about 5 s)
 
 ### Tests
-- [ ] Unit tests for response parsing, WMO mapping, compass conversion and provider precedence
-- [ ] HTTP tests for each client using `respx` fixtures (recorded sample responses)
-- [ ] No live network calls in the test suite
+- [x] Unit tests for response parsing, WMO mapping, compass conversion and provider precedence
+- [x] HTTP tests for each client using `respx` fixtures (recorded sample responses)
+- [x] No live network calls in the test suite
 
 **Done when:** `uv run desk-rain`, `--city "London"`, and `--units metric` all work, and the tests and lint pass.
 
