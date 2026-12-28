@@ -2,20 +2,25 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-## Project state
-
-This is a newly created PyCharm project. So far it has only the PyCharm sample script `main.py`. There is no application code, dependency manifest (`pyproject.toml` / `requirements.txt`), test suite, linter config or git repository yet. Update this file once real structure exists.
-
 ## Environment
 
-- Python 3.14 (a uv-managed CPython) in a local virtualenv at `.venv/`. Only `pip` is installed in it.
-- The OS is Windows. Use the venv interpreter directly: `.venv/Scripts/python.exe`.
-- PyCharm's project settings name Black as the formatter (`.idea/misc.xml`), but Black is not installed in the venv.
+- Python 3.14, managed by uv (`pyproject.toml` + `uv.lock`, pinned by `.python-version`). Dependencies go in through uv, never pip.
+- Windows. Run tools with `uv run` rather than calling `.venv` binaries directly.
 
 ## Commands
 
-- Run: `.venv/Scripts/python.exe main.py`
-- Install a package: `.venv/Scripts/python.exe -m pip install <pkg>`. Pin the dependencies in a manifest once one exists.
+- Install/sync: `uv sync`
+- Run the CLI: `uv run desk-rain`
+- Tests: `uv run pytest`. For a single test: `uv run pytest tests/test_cli.py::test_version_flag_prints_package_version`
+- Lint: `uv run ruff check .` (`--fix` applies safe fixes)
+- Format: `uv run black .` (Black formats, ruff only lints; both use line length 100)
+- Add a dependency: `uv add <pkg>`, or `uv add --dev <pkg>` for dev tools
+
+## Layout
+
+- `src/desk_rain/core/`: UI-agnostic logic (API clients, location providers, models). It must never import from `cli` or a GUI.
+- `src/desk_rain/cli/main.py`: the `desk-rain` entry point. `main(argv)` takes argv and returns an exit code, so tests call it directly.
+- `tests/`: pytest. HTTP is mocked with `respx`, and tests never hit the live network.
 
 ## Directive
 
