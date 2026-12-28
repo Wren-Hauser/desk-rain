@@ -1,0 +1,21 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+
+# Virtual environments
+.venv/
+
+# Tooling caches
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# IDE (shared .idea project files are kept; per-user state is ignored by .idea/.gitignore)
+
+# OS
+Thumbs.db
+.DS_Store
