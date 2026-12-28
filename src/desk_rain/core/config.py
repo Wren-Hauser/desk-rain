@@ -6,7 +6,7 @@ user's comments and layout survive.
 """
 
 import tomllib
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
@@ -16,7 +16,7 @@ import tomlkit
 from tomlkit.exceptions import TOMLKitError
 
 from desk_rain.core.errors import ConfigError
-from desk_rain.core.models import Units, make_location
+from desk_rain.core.models import Location, Units, make_location
 
 
 class OutputFormat(StrEnum):
@@ -34,6 +34,11 @@ class Config:
     output_format: OutputFormat | None = None
     hourly: bool | None = None
     daily: bool | None = None
+    # Desktop app only.
+    always_on_top: bool | None = None
+    animations: bool | None = None
+    notifications: bool | None = None
+    places: tuple[Location, ...] = ()  # saved places, in the user's order
 
 
 CONFIG_TEMPLATE = """\
@@ -52,6 +57,19 @@ CONFIG_TEMPLATE = """\
 # format = "auto"      # "auto" (tables on a terminal), "plain" or "json"
 # hourly = false       # also show the next 12 hours
 # daily = false        # also show the next 7 days
+
+[desktop]
+# Desktop app only.
+# always_on_top = false  # keep the weather window above other windows
+# animations = true      # animate the sky; turn off to save battery
+# notifications = true   # rain soon, severe weather
+
+# Saved places, added from the desktop app's menu. Each looks like:
+# [[places]]
+# city = "Paris"
+# country = "FR"
+# latitude = 48.8534
+# longitude = 2.3488
 """
 
 # (section, key) -> new value, or None to remove the key. Values are plain str/float/bool.
@@ -61,6 +79,14 @@ type ConfigUpdates = Mapping[tuple[str, str], str | float | bool | None]
 _SCHEMA: dict[str, dict[str, tuple[type, ...]]] = {
     "location": {"city": (str,), "latitude": (int, float), "longitude": (int, float)},
     "display": {"units": (str,), "format": (str,), "hourly": (bool,), "daily": (bool,)},
+    "desktop": {"always_on_top": (bool,), "animations": (bool,), "notifications": (bool,)},
+}
+_PLACE_SCHEMA: dict[str, tuple[type, ...]] = {
+    "city": (str,),
+    "region": (str,),
+    "country": (str,),
+    "latitude": (int, float),
+    "longitude": (int, float),
 }
 
 
@@ -94,6 +120,7 @@ def parse_config(text: str, *, source: str = "config") -> Config:
     _check_schema(document, source)
     location = document.get("location", {})
     display = document.get("display", {})
+    desktop = document.get("desktop", {})
 
     latitude, longitude = location.get("latitude"), location.get("longitude")
     if (latitude is None) != (longitude is None):
@@ -117,6 +144,10 @@ def parse_config(text: str, *, source: str = "config") -> Config:
         output_format=_parse_choice(display.get("format"), OutputFormat, "format", source),
         hourly=display.get("hourly"),
         daily=display.get("daily"),
+        always_on_top=desktop.get("always_on_top"),
+        animations=desktop.get("animations"),
+        notifications=desktop.get("notifications"),
+        places=_parse_places(document.get("places", []), source),
     )
 
 
@@ -150,6 +181,35 @@ def update_config_text(text: str, updates: ConfigUpdates, *, source: str = "conf
     return updated
 
 
+def replace_places_text(text: str, places: tuple[Location, ...], *, source: str = "config") -> str:
+    """Pure: set the saved places (``[[places]]``), keeping everything else as written.
+
+    Raises:
+        ConfigError: ``text`` isn't valid TOML, or the result is invalid.
+    """
+    try:
+        document = tomlkit.parse(text)
+    except TOMLKitError as exc:
+        raise ConfigError(f"{source}: invalid TOML ({exc}).") from exc
+
+    if "places" in document:
+        del document["places"]
+    if places:
+        tables = tomlkit.aot()
+        for place in places:
+            table = tomlkit.table()
+            for key in ("city", "region", "country"):
+                if value := getattr(place, key):
+                    table[key] = value
+            table["latitude"], table["longitude"] = place.latitude, place.longitude
+            tables.append(table)
+        document["places"] = tables
+
+    updated = tomlkit.dumps(document)
+    parse_config(updated, source=source)
+    return updated
+
+
 def save_config_updates(path: Path, updates: ConfigUpdates) -> Config:
     """Apply ``updates`` to the config file (starting from the template if it doesn't exist)
     and return the resulting config.
@@ -157,6 +217,20 @@ def save_config_updates(path: Path, updates: ConfigUpdates) -> Config:
     Raises:
         ConfigError: the file can't be read or written, or the result would be invalid.
     """
+    return _rewrite_config(path, lambda text: update_config_text(text, updates, source=str(path)))
+
+
+def save_places(path: Path, places: tuple[Location, ...]) -> Config:
+    """Replace the saved places in the config file and return the resulting config.
+
+    Raises:
+        ConfigError: the file can't be read or written.
+    """
+    return _rewrite_config(path, lambda text: replace_places_text(text, places, source=str(path)))
+
+
+def _rewrite_config(path: Path, transform: Callable[[str], str]) -> Config:
+    """Read the config (or the template), apply a validated text ``transform``, write it back."""
     try:
         text = path.read_text(encoding="utf-8")
     except FileNotFoundError:
@@ -164,7 +238,7 @@ def save_config_updates(path: Path, updates: ConfigUpdates) -> Config:
     except OSError as exc:
         raise ConfigError(f"Could not read config file {path}: {exc.strerror}.") from exc
 
-    updated = update_config_text(text, updates, source=str(path))
+    updated = transform(text)
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         # Write then rename, so a crash can't leave a half-written config behind.
@@ -193,20 +267,50 @@ def write_config_template(path: Path, *, overwrite: bool = False) -> None:
 
 def _check_schema(document: dict[str, Any], source: str) -> None:
     for table_name, table in document.items():
+        if table_name == "places":
+            if not isinstance(table, list) or not all(isinstance(t, dict) for t in table):
+                raise ConfigError(f"{source}: places must be written as [[places]] tables.")
+            for place in table:
+                _check_table(place, _PLACE_SCHEMA, "places", source)
+            continue
         if table_name not in _SCHEMA:
             raise ConfigError(f"{source}: unknown section [{table_name}].")
         if not isinstance(table, dict):
             raise ConfigError(f"{source}: [{table_name}] must be a table.")
-        for key, value in table.items():
-            expected = _SCHEMA[table_name].get(key)
-            if expected is None:
-                raise ConfigError(f"{source}: unknown setting {table_name}.{key}.")
-            # bool is a subclass of int; don't let `latitude = true` pass as a number.
-            if not isinstance(value, expected) or (
-                bool not in expected and isinstance(value, bool)
-            ):
-                names = " or ".join(t.__name__ for t in expected)
-                raise ConfigError(f"{source}: {table_name}.{key} must be a {names}.")
+        _check_table(table, _SCHEMA[table_name], table_name, source)
+
+
+def _check_table(
+    table: dict[str, Any], schema: dict[str, tuple[type, ...]], table_name: str, source: str
+) -> None:
+    for key, value in table.items():
+        expected = schema.get(key)
+        if expected is None:
+            raise ConfigError(f"{source}: unknown setting {table_name}.{key}.")
+        # bool is a subclass of int; don't let `latitude = true` pass as a number.
+        if not isinstance(value, expected) or (bool not in expected and isinstance(value, bool)):
+            names = " or ".join(t.__name__ for t in expected)
+            raise ConfigError(f"{source}: {table_name}.{key} must be a {names}.")
+
+
+def _parse_places(tables: list[dict[str, Any]], source: str) -> tuple[Location, ...]:
+    places = []
+    for number, table in enumerate(tables, start=1):
+        if "latitude" not in table or "longitude" not in table:
+            raise ConfigError(f"{source}: place {number} needs a latitude and a longitude.")
+        try:
+            places.append(
+                make_location(
+                    float(table["latitude"]),
+                    float(table["longitude"]),
+                    city=table.get("city"),
+                    region=table.get("region"),
+                    country=table.get("country"),
+                )
+            )
+        except ValueError as exc:
+            raise ConfigError(f"{source}: place {number}: {exc}.") from None
+    return tuple(places)
 
 
 def _parse_choice[E: StrEnum](

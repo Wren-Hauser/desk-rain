@@ -10,11 +10,21 @@ A desktop weather app powered by [Open-Meteo](https://open-meteo.com/), with a m
 desk-rain-gui
 ```
 
-The window shows the current weather for your default location: the one in Settings, otherwise found from your IP address.
+A small borderless card that sits in a corner of your screen. Its background is a living sky: rain and snow fall and lean with the wind, clouds drift, gusts streak past, lightning flashes, fog rolls by. The colours follow the time of day, including golden hour around sunrise and sunset.
 
-- **Search:** type a place and press Enter. If several places share the name, you choose one from a list. **My location** goes back to your default.
-- **Refresh** (F5) fetches fresh data, skipping the cache.
-- **Settings…** sets your default location and units. They're saved to the same config file the command line uses, and any comments in it are kept.
+- **Glance:** temperature, conditions and today's high and low.
+- **Hover:** the card fades to the next 12 hours (a temperature curve with rain chances) and the next 5 days.
+- **Move it:** drag it anywhere. Near an edge it snaps neatly into place, and it remembers where you left it.
+- **Right-click** (or the tray icon):
+  - Refresh (F5)
+  - Search for a place: if several places share the name, you pick one
+  - **Places**: switch between saved places and My location, or save the place you're looking at
+  - Keep on top
+  - Settings, About and Quit
+- **Tray icon:** shows the current temperature. Click it to hide or show the card.
+- **Notifications:** rain or snow likely within the hour, and severe weather (thunderstorms, heavy rain or snow, strong wind). Each event is announced once.
+- **Auto-refresh:** every 10 minutes.
+- **Settings:** your default location, units, keep-on-top, animations (turn them off to save battery) and notifications. They're saved to the same config file the command line uses, and any comments in it are kept.
 
 ## Command line
 
@@ -49,6 +59,17 @@ units = "metric"
 format = "auto"        # "auto" (tables on a terminal), "plain" or "json"
 hourly = true
 daily = false
+
+[desktop]              # desktop app only
+always_on_top = false
+animations = true
+notifications = true
+
+[[places]]             # saved places; the app's Places menu manages these
+city = "Paris"
+country = "FR"
+latitude = 48.8534
+longitude = 2.3488
 ```
 
 ## Development

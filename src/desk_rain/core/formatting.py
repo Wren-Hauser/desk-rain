@@ -12,6 +12,11 @@ def format_temperature(value: float, units: Units) -> str:
     return f"{round(value)}{UNIT_LABELS[units].temperature}"
 
 
+def format_degrees(value: float) -> str:
+    """``"49°"``: a temperature without its unit, for compact displays."""
+    return f"{round(value)}°"
+
+
 def format_wind_speed(value: float, units: Units) -> str:
     return f"{round(value)} {UNIT_LABELS[units].wind_speed}"
 

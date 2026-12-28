@@ -7,11 +7,12 @@ from desk_rain.core.config import (
     load_config,
     parse_config,
     save_config_updates,
+    save_places,
     update_config_text,
     write_config_template,
 )
 from desk_rain.core.errors import ConfigError
-from desk_rain.core.models import Units
+from desk_rain.core.models import Units, make_location
 
 
 def test_empty_config_sets_nothing() -> None:
@@ -147,3 +148,47 @@ def test_save_leaves_the_file_alone_when_the_result_is_invalid(tmp_path) -> None
         save_config_updates(path, {("location", "latitude"): 10.0})  # longitude missing
 
     assert path.read_text(encoding="utf-8") == '[location]\ncity = "Paris"\n'
+
+
+# --- Desktop settings and saved places ------------------------------------------------------
+
+
+def test_desktop_settings_and_places_are_parsed() -> None:
+    config = parse_config(
+        "[desktop]\nalways_on_top = true\nanimations = false\n\n"
+        '[[places]]\ncity = "Paris"\ncountry = "FR"\nlatitude = 48.85\nlongitude = 2.35\n\n'
+        "[[places]]\nlatitude = -33.87\nlongitude = 151.21\n"
+    )
+
+    assert (config.always_on_top, config.animations, config.notifications) == (True, False, None)
+    assert [(p.city, p.latitude) for p in config.places] == [("Paris", 48.85), (None, -33.87)]
+
+
+@pytest.mark.parametrize(
+    ("text", "message"),
+    [
+        ("[[places]]\ncity = 'Paris'\n", "place 1 needs a latitude and a longitude"),
+        ("[[places]]\nlatitude = 91\nlongitude = 0\n", "place 1: latitude must be between"),
+        ("[[places]]\nlatitude = 1\nlongitude = 2\nnickname = 'x'\n", "unknown setting places.nickname"),
+        ("places = 3\n", "places must be written as"),
+    ],
+)  # fmt: skip
+def test_invalid_places_are_rejected(text: str, message: str) -> None:
+    with pytest.raises(ConfigError, match=message):
+        parse_config(text)
+
+
+def test_save_places_replaces_the_list_and_keeps_the_rest(tmp_path) -> None:
+    path = tmp_path / "config.toml"
+    path.write_text('# mine\n[display]\nunits = "metric"\n', encoding="utf-8")
+    paris = make_location(48.85, 2.35, city="Paris", country="FR")
+    oslo = make_location(59.91, 10.75, city="Oslo", region="Oslo", country="NO")
+
+    assert save_places(path, (paris, oslo)).places == (paris, oslo)
+    config = save_places(path, (oslo,))
+
+    assert config.places == (oslo,)
+    assert config.units is Units.METRIC
+    assert path.read_text(encoding="utf-8").startswith("# mine")
+    assert save_places(path, ()).places == ()
+    assert "[[places]]" not in path.read_text(encoding="utf-8")

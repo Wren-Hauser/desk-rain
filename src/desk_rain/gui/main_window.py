@@ -1,159 +1,200 @@
-"""Builds the main window and paints a ``ViewModel`` onto it. No behaviour: the controller in
-``app.py`` connects the widgets' signals."""
+"""The borderless weather card: builds its widgets and offers small helpers to drive them.
+No behaviour: the controller in ``app.py`` connects the signals.
 
+Layers, bottom to top, all in one grid cell:
+- ``canvas``: a label showing each animation frame (see ``card_painter``).
+- ``handle``: a transparent button over everything. Pressing it drags the window, and
+  right-clicking it opens the menu. A button has signals for both (``pressed``/``released``,
+  ``customContextMenuRequested``), so no Qt subclass is needed.
+- ``search_field``: shown at the top only while searching.
+"""
+
+import ctypes
+import sys
 from dataclasses import dataclass
 
-from PySide6.QtCore import QByteArray, Qt
-from PySide6.QtGui import QFont, QPalette
-from PySide6.QtSvgWidgets import QSvgWidget
-from PySide6.QtWidgets import (
-    QGridLayout,
-    QHBoxLayout,
-    QLabel,
-    QLineEdit,
-    QMainWindow,
-    QPushButton,
-    QVBoxLayout,
-    QWidget,
-)
+from PySide6.QtCore import QEasingCurve, QPoint, QPropertyAnimation, QRect, Qt, QTimer
+from PySide6.QtGui import QCursor, QGuiApplication, QPixmap
+from PySide6.QtWidgets import QGridLayout, QLabel, QLineEdit, QMenu, QPushButton, QWidget
 
-from desk_rain.gui.icons import icon_as_qicon, load_icon_svg
-from desk_rain.gui.view_model import ViewModel
+from desk_rain.gui.card_painter import CARD_SIZE
+from desk_rain.gui.icons import icon_as_qicon
+from desk_rain.gui.placement import Point, Rect
 
-ICON_SIZE = 128
-ATTRIBUTION_HTML = (
-    'Weather data by <a href="https://open-meteo.com/">Open-Meteo.com</a> · '
-    'Icons: <a href="https://github.com/basmilius/weather-icons">Meteocons</a> by Bas Milius'
-)
+_BASE_FLAGS = Qt.WindowType.FramelessWindowHint | Qt.WindowType.Tool  # Tool: no taskbar button
+DRAG_FOLLOW_MS = 8  # how often the card catches up with the pointer while dragged (~120 Hz)
+
+_SEARCH_STYLE = """
+QLineEdit {
+    margin: 12px 14px 0 14px;
+    padding: 6px 10px;
+    border-radius: 10px;
+    border: 1px solid rgba(255, 255, 255, 90);
+    background: rgba(20, 28, 40, 200);
+    color: white;
+    selection-background-color: rgba(255, 255, 255, 80);
+    font-size: 13px;
+}
+"""
 
 
 @dataclass(frozen=True, slots=True)
 class MainWindowWidgets:
-    window: QMainWindow
+    window: QWidget
+    canvas: QLabel
+    handle: QPushButton
     search_field: QLineEdit
-    my_location_button: QPushButton
-    refresh_button: QPushButton
-    settings_button: QPushButton
-    icon: QSvgWidget
-    temperature: QLabel
-    condition: QLabel
-    feels_like: QLabel
-    location: QLabel
-    details: QLabel
-    updated: QLabel
-    status: QLabel
+    menu: QMenu  # filled by the controller each time it opens; the tray shares it
 
 
 def build_main_window() -> MainWindowWidgets:
-    window = QMainWindow()
+    window = QWidget(None, _BASE_FLAGS)
     window.setWindowTitle("desk-rain")
     window.setWindowIcon(icon_as_qicon("partly-cloudy-day"))
+    window.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)  # rounded corners
+    window.setFixedSize(CARD_SIZE)
 
-    search_field = QLineEdit(placeholderText="Search for a place and press Enter")
+    canvas = QLabel()
+    canvas.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+
+    handle = QPushButton()
+    handle.setFlat(True)
+    handle.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+    handle.setStyleSheet("QPushButton { background: transparent; border: none; }")
+    handle.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+    handle.setCursor(Qt.CursorShape.OpenHandCursor)
+    handle.setToolTip("Drag to move · Right-click for options")
+    _enable_dragging(window, handle)
+
+    search_field = QLineEdit(placeholderText="Search for a place, then press Enter")
+    search_field.setStyleSheet(_SEARCH_STYLE)
     search_field.setClearButtonEnabled(True)
-    my_location_button = QPushButton("My location")
-    my_location_button.setToolTip("Go back to your default location")
-    refresh_button = QPushButton("Refresh")
-    refresh_button.setToolTip("Fetch fresh data (F5)")
-    settings_button = QPushButton("Settings…")
+    search_field.hide()
 
-    icon = QSvgWidget()
-    icon.setFixedSize(ICON_SIZE, ICON_SIZE)
-    temperature = _label(point_size=40, bold=True)
-    condition = _label(point_size=14)
-    feels_like = _label(secondary=True)
-    location = _label(point_size=12, bold=True)
-    details = _label()
-    updated = _label(secondary=True)
-    status = _label()
-    status.setWordWrap(True)
-    attribution = _label(secondary=True)
-    attribution.setText(ATTRIBUTION_HTML)
-    attribution.setOpenExternalLinks(True)
+    layout = QGridLayout(window)
+    layout.setContentsMargins(0, 0, 0, 0)
+    layout.addWidget(canvas, 0, 0)
+    layout.addWidget(handle, 0, 0)
+    layout.addWidget(search_field, 0, 0, Qt.AlignmentFlag.AlignTop)
 
-    toolbar = QHBoxLayout()
-    toolbar.addWidget(search_field, stretch=1)
-    for button in (my_location_button, refresh_button, settings_button):
-        toolbar.addWidget(button)
-
-    # Icon on the left; temperature, condition and "feels like" stacked beside it.
-    current = QGridLayout()
-    current.addWidget(icon, 0, 0, 3, 1)
-    current.addWidget(temperature, 0, 1)
-    current.addWidget(condition, 1, 1)
-    current.addWidget(feels_like, 2, 1)
-    current.setColumnStretch(1, 1)
-
-    layout = QVBoxLayout()
-    layout.addLayout(toolbar)
-    layout.addSpacing(12)
-    layout.addWidget(location)
-    layout.addLayout(current)
-    for widget in (details, updated, status):
-        layout.addWidget(widget)
-    layout.addStretch(1)
-    layout.addWidget(attribution)
-
-    central = QWidget()
-    central.setLayout(layout)
-    window.setCentralWidget(central)
-    window.resize(560, 330)
-
-    return MainWindowWidgets(
-        window=window,
-        search_field=search_field,
-        my_location_button=my_location_button,
-        refresh_button=refresh_button,
-        settings_button=settings_button,
-        icon=icon,
-        temperature=temperature,
-        condition=condition,
-        feels_like=feels_like,
-        location=location,
-        details=details,
-        updated=updated,
-        status=status,
-    )
+    return MainWindowWidgets(window, canvas, handle, search_field, QMenu(window))
 
 
-def show_view_model(widgets: MainWindowWidgets, view_model: ViewModel) -> None:
-    # Reload the SVG only when the icon changes; repainting the same one would flicker.
-    if widgets.icon.property("icon_name") != view_model.icon_name:
-        widgets.icon.load(QByteArray(load_icon_svg(view_model.icon_name)))
-        widgets.icon.setProperty("icon_name", view_model.icon_name)
-    widgets.icon.setAccessibleName(view_model.condition or "Weather icon")
-
-    for label, text in (
-        (widgets.temperature, view_model.temperature),
-        (widgets.condition, view_model.condition),
-        (widgets.feels_like, view_model.feels_like),
-        (widgets.location, view_model.location),
-        (widgets.details, view_model.details),
-        (widgets.updated, view_model.updated),
-        (widgets.status, view_model.status),
-    ):
-        label.setText(text)
-    widgets.status.setStyleSheet("color: #c0392b;" if view_model.status_is_error else "")
-
-    for control in (widgets.search_field, widgets.refresh_button, widgets.settings_button):
-        control.setEnabled(not view_model.busy)
-    widgets.my_location_button.setEnabled(view_model.can_return_to_my_location)
+def show_frame(widgets: MainWindowWidgets, frame: QPixmap) -> None:
+    widgets.canvas.setPixmap(frame)
 
 
-def _label(*, point_size: int | None = None, bold: bool = False, secondary: bool = False) -> QLabel:
-    label = QLabel()
-    label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-    font = QFont(label.font())
-    if point_size:
-        font.setPointSize(point_size)
-    font.setBold(bold)
-    label.setFont(font)
-    if secondary:
-        # Muted but readable: the theme's own text colour at reduced opacity, so it works in
-        # light and dark themes (a disabled label would be too faint and unselectable).
-        palette = label.palette()
-        muted = palette.color(QPalette.ColorRole.WindowText)
-        muted.setAlphaF(0.7)
-        palette.setColor(QPalette.ColorRole.WindowText, muted)
-        label.setPalette(palette)
-    return label
+def set_always_on_top(widgets: MainWindowWidgets, on_top: bool) -> None:
+    window = widgets.window
+    if bool(window.windowFlags() & Qt.WindowType.WindowStaysOnTopHint) == on_top:
+        return
+    was_visible = window.isVisible()
+    flags = _BASE_FLAGS | Qt.WindowType.WindowStaysOnTopHint if on_top else _BASE_FLAGS
+    window.setWindowFlags(flags)  # this hides the window, so show it again
+    if was_visible:
+        window.show()
+
+
+def show_search(widgets: MainWindowWidgets) -> None:
+    reveal(widgets)
+    widgets.search_field.show()
+    widgets.search_field.selectAll()
+    widgets.search_field.setFocus()
+
+
+def hide_search(widgets: MainWindowWidgets) -> None:
+    widgets.search_field.hide()
+
+
+def reveal(widgets: MainWindowWidgets) -> None:
+    widgets.window.show()
+    widgets.window.raise_()
+    widgets.window.activateWindow()  # so typing reaches the search field
+
+
+def pointer_over(widgets: MainWindowWidgets) -> bool:
+    return widgets.window.isVisible() and widgets.window.frameGeometry().contains(QCursor.pos())
+
+
+def glide_to(widgets: MainWindowWidgets, position: Point) -> None:
+    """Ease the window to ``position``, e.g. when it snaps into a corner."""
+    animation = QPropertyAnimation(widgets.window, b"pos", widgets.window)
+    animation.setDuration(180)
+    animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+    animation.setEndValue(QPoint(*position))
+    animation.start(QPropertyAnimation.DeletionPolicy.DeleteWhenStopped)
+
+
+def window_position(widgets: MainWindowWidgets) -> Point:
+    return widgets.window.x(), widgets.window.y()
+
+
+def available_area(widgets: MainWindowWidgets) -> Rect:
+    """The usable area (without the taskbar) of the screen the window is on."""
+    return _rect(widgets.window.screen().availableGeometry())
+
+
+def screen_areas() -> tuple[Rect, ...]:
+    """Usable areas of every screen, the primary screen first."""
+    primary = QGuiApplication.primaryScreen()
+    others = [screen for screen in QGuiApplication.screens() if screen is not primary]
+    return tuple(_rect(screen.availableGeometry()) for screen in [primary, *others])
+
+
+def primary_button_down() -> bool:
+    """Whether the mouse button is still held, i.e. the user is mid-drag.
+
+    During a native window drag Windows runs its own loop and Qt's idea of the button state
+    can be stale, so ask the OS there. Elsewhere Qt's view is good enough.
+    """
+    if sys.platform == "win32":
+        vk_lbutton = 0x01
+        return bool(ctypes.windll.user32.GetAsyncKeyState(vk_lbutton) & 0x8000)
+    return bool(QGuiApplication.mouseButtons() & Qt.MouseButton.LeftButton)
+
+
+def drag_target(pointer: Point, grab_offset: Point) -> Point:
+    """Pure: where the window goes so the spot that was grabbed stays under the pointer."""
+    return pointer[0] - grab_offset[0], pointer[1] - grab_offset[1]
+
+
+def pointer_position() -> Point:
+    position = QCursor.pos()
+    return position.x(), position.y()
+
+
+def _enable_dragging(window: QWidget, handle: QPushButton) -> None:
+    """Move the window with the pointer from press to release.
+
+    The card follows the pointer itself rather than handing the drag to the OS
+    (``startSystemMove``): on Windows that silently does nothing for a frameless, translucent
+    tool window whose button holds the mouse grab. The button keeps the grab until release,
+    so ``released`` always ends the drag, even if the pointer leaves the card.
+    """
+    grab_offset: list[Point | None] = [None]  # pointer minus window origin, while dragging
+    follow = QTimer(handle, interval=DRAG_FOLLOW_MS)
+    follow.setTimerType(Qt.TimerType.PreciseTimer)
+
+    def track() -> None:
+        if grab_offset[0] is not None:
+            window.move(QPoint(*drag_target(pointer_position(), grab_offset[0])))
+
+    def start() -> None:
+        pointer = pointer_position()
+        grab_offset[0] = (pointer[0] - window.x(), pointer[1] - window.y())
+        handle.setCursor(Qt.CursorShape.ClosedHandCursor)
+        follow.start()
+
+    def stop() -> None:
+        follow.stop()
+        track()  # land exactly where the button was released
+        grab_offset[0] = None
+        handle.setCursor(Qt.CursorShape.OpenHandCursor)
+
+    follow.timeout.connect(track)
+    handle.pressed.connect(start)
+    handle.released.connect(stop)
+
+
+def _rect(geometry: QRect) -> Rect:
+    return geometry.x(), geometry.y(), geometry.width(), geometry.height()
