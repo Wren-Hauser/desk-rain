@@ -2,6 +2,41 @@
 
 A desktop weather app powered by [Open-Meteo](https://open-meteo.com/). It currently runs as a command-line tool; see [docs/ROADMAP.md](docs/ROADMAP.md) for what's planned.
 
+## Usage
+
+```sh
+desk-rain                          # current weather where you are (located by IP address)
+desk-rain --city London            # somewhere else
+desk-rain --lat 64.15 --lon -21.94 # exact coordinates
+desk-rain --hourly --daily         # add the next 12 hours and the next 7 days
+desk-rain --units metric           # °C, km/h, mm (default: imperial)
+desk-rain --json                   # machine-readable output (--plain forces plain text)
+desk-rain --refresh                # ignore cached data
+desk-rain --verbose                # log requests and cache hits to stderr
+```
+
+Results are cached briefly (weather for 10 minutes, your IP location for a day), so repeat runs are fast. Use `--refresh` after changing networks.
+
+### Configuration
+
+Defaults live in a TOML file; command-line flags always override them.
+
+```sh
+desk-rain config init   # write a commented starter file
+desk-rain config path   # show where it lives
+```
+
+```toml
+[location]
+city = "Denver"        # or latitude/longitude; leave unset to use your IP address
+
+[display]
+units = "metric"
+format = "auto"        # "auto" (tables on a terminal), "plain" or "json"
+hourly = true
+daily = false
+```
+
 ## Development
 
 Requires [uv](https://docs.astral.sh/uv/).

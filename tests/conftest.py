@@ -1,5 +1,6 @@
 import json
 from collections.abc import Callable, Iterator
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -7,7 +8,20 @@ import httpx
 import pytest
 import respx
 
+from desk_rain.core.http import FetchJson, get_json
+
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
+
+
+@pytest.fixture(autouse=True)
+def isolated_user_dirs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Never touch the real user config/cache, and never really sleep between retries."""
+    monkeypatch.setattr(
+        "desk_rain.cli.main.default_config_path", lambda: tmp_path / "config" / "config.toml"
+    )
+    monkeypatch.setattr("desk_rain.cli.main.default_cache_dir", lambda: tmp_path / "cache")
+    monkeypatch.setattr("desk_rain.core.retry.DEFAULT_BASE_DELAY_SECONDS", 0)
+    return tmp_path
 
 
 @pytest.fixture
@@ -29,3 +43,9 @@ def mock_api() -> Iterator[respx.MockRouter]:
 def http_client() -> Iterator[httpx.Client]:
     with httpx.Client() as client:
         yield client
+
+
+@pytest.fixture
+def fetch_json(http_client: httpx.Client) -> FetchJson:
+    """Plain HTTP fetcher (no retry, no cache) for testing the API modules."""
+    return partial(get_json, http_client)

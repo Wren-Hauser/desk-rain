@@ -6,7 +6,7 @@ and lookup tables so data and logic can evolve independently.
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from enum import StrEnum
 from types import MappingProxyType
 
@@ -63,11 +63,47 @@ class CurrentWeather:
 
 
 @dataclass(frozen=True, slots=True)
+class HourlyForecast:
+    time: datetime  # timezone-aware, start of the hour
+    temperature: float
+    precipitation_probability: int | None  # percent; None when the model doesn't provide it
+    weather_code: int
+    wind_speed: float
+
+
+@dataclass(frozen=True, slots=True)
+class DailyForecast:
+    day: date
+    weather_code: int
+    temperature_max: float
+    temperature_min: float
+    precipitation_probability_max: int | None
+    sunrise: datetime | None  # None during polar night/day, when there is no sunrise
+    sunset: datetime | None
+
+
+@dataclass(frozen=True, slots=True)
+class ForecastQuery:
+    """What to ask for. Zero hours/days means "don't fetch that section"."""
+
+    units: Units
+    hourly_hours: int = 0
+    daily_days: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class Forecast:
+    current: CurrentWeather
+    hourly: tuple[HourlyForecast, ...] = ()
+    daily: tuple[DailyForecast, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
 class WeatherReport:
-    """Everything a front end needs to display the current weather."""
+    """Everything a front end needs to display the weather for one place."""
 
     location: Location
-    current: CurrentWeather
+    forecast: Forecast
 
 
 def make_location(

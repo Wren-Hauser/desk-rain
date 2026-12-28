@@ -19,28 +19,44 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## Layout
 
 - `src/desk_rain/core/`: UI-agnostic logic. It must never import from `cli` or a GUI.
-- `src/desk_rain/cli/`: `main.py` parses args and wires things together. `main(argv)` takes argv and returns an exit code, so tests call it directly. `render.py` holds pure formatting functions.
-- `tests/`: pytest. HTTP is mocked with `respx` (the `mock_api` fixture in `conftest.py`), and unmocked requests fail. Sample API responses live in `tests/fixtures/`.
+- `src/desk_rain/cli/`:
+  - `main.py` parses args and does all the wiring. `main(argv)` takes argv and returns an exit code, so tests call it directly.
+  - `settings.py` merges flags with the config file.
+  - `render.py` (plain text/JSON) and `render_rich.py` (terminal tables) are pure. They share `formatting.py` (value formatters) and `render.forecast_tables()` (table cells), so both show the same data.
+- `tests/`: pytest. HTTP is mocked with `respx` (the `mock_api` fixture), and unmocked requests fail. The autouse `isolated_user_dirs` fixture points config and cache at `tmp_path` and sets retry delays to zero, so tests never touch real user files or sleep. Sample API responses live in `tests/fixtures/`.
 
 ## Architecture: functional style
 
 The code is functional, not object-oriented. Keep it that way:
 - **Data:** frozen dataclasses with **no methods** (`core/models.py`). Behaviour lives in module-level functions (`location_display_name`) and read-only lookup tables (`UNIT_LABELS`). Build a `Location` with `make_location()`, which validates the coordinates.
-- **No service or client classes.** Each API module splits into a pure part (`build_*_params`, `parse_*_response`), which tests call with plain dicts, and one I/O function that takes the `httpx.Client` as its first argument (`search_place`, `locate_by_ip`, `fetch_current_weather`).
-- **Dependencies are passed in as functions.** `LocationSource = Callable[[], Location]` and `WeatherFetcher = Callable[[Location, Units], CurrentWeather]`. Bind them with `functools.partial`; only `cli/main.py` does that wiring.
+- **No service or client classes.** Each API module splits into a pure part (`build_*_params`, `parse_*`), which tests call with plain dicts, and one I/O function that takes a `FetchJson` as its first argument (`search_place`, `locate_by_ip`, `fetch_forecast`).
+- **Dependencies are passed in as functions:**
+  - `FetchJson = Callable[[url, params], dict]` (`core/http.py`)
+  - `LocationSource = Callable[[], Location]`
+  - `ForecastFetcher = Callable[[Location, ForecastQuery], Forecast]`
+
+  Bind them with `functools.partial`. Only `cli/main.py` (and `core/wiring.py`) do wiring.
+- **Cross-cutting behaviour wraps `FetchJson`.** `with_retry` (`core/retry.py`) and `with_cache` (`core/cache.py`) each take a `FetchJson` and return one. Add new layers the same way rather than touching the API modules. Test doubles should be closures, not classes.
 - **Errors are exceptions.** This was a deliberate choice over Result types. Exception classes in `core/errors.py` are the one allowed use of inheritance.
 
 ## How a request flows
 
-Front ends call only `get_current_report(locate, fetch_weather, units)` (`core/service.py`). `resolve_location_source()` (`core/location.py`) returns the `locate` function, picked by precedence: `--lat/--lon` > `--city` (Open-Meteo geocoding) > IP lookup (ipinfo.io, no token). It fetches nothing until that function is called.
+Front ends call only `get_report(locate, fetch_forecast, query)` (`core/service.py`). `resolve_location_source()` (`core/location.py`) returns the `locate` function, picked by precedence: coordinates > city (Open-Meteo geocoding) > IP lookup (ipinfo.io, no token). It fetches nothing until that function is called.
 
-- **HTTP:** every request goes through one `httpx.Client` from `core/http.create_http_client()`, with a 5 s timeout. Always use `core/http.get_json()`, which turns network, HTTP and JSON failures into `ServiceUnavailableError`.
+- **Settings:** precedence is CLI flags > config file > defaults (`cli/settings.py`). Any location flag replaces the config's location entirely. The config is `config.toml` in the platformdirs user config dir (`desk-rain config path` prints it). It's read-only for the app and validated strictly: unknown keys are errors.
+- **HTTP stack:** `core/wiring.build_fetch_json()` composes `get_json` (one `httpx.Client`, 5 s timeout) → `with_retry` (3 attempts, backoff 0.5 s/1 s, `TransientServiceError` only) → `with_cache`. The cache is outermost, so a hit skips the network entirely.
+- **Retries:** timeouts, connection errors and 5xx raise `TransientServiceError` and are retried. Other 4xx, including 429, raise plain `ServiceUnavailableError` and aren't (ipinfo's limits are monthly).
+- **Cache:** raw JSON payloads (not parsed models), one file per request in the platformdirs user cache dir. TTLs are per URL in `CACHE_TTL_SECONDS`: forecast 10 min, IP 1 day, geocoding 30 days. `--refresh` skips reads but still writes. Cache failures are logged and ignored, never raised.
+- **Output:** `auto` uses rich when stdout is a TTY and plain text otherwise. `--plain` and `--json` force a format. JSON keys are `location`, `current`, `hourly`, `daily` (lists, empty when not requested).
+- **Logging:** module loggers under `desk_rain`. `--verbose` attaches a stderr handler only for the duration of `main()`.
 - **Errors:** core functions raise only `DeskRainError` subclasses, with messages fit to show the user. The CLI catches `DeskRainError`, prints it to stderr and exits 1; argparse usage errors exit 2.
-- **Units:** imperial is the default. Open-Meteo defaults to metric, so only imperial sends unit params. Display symbols come from `UNIT_LABELS`, not from the API's `current_units`.
+- **Units:** imperial is the default. Open-Meteo defaults to metric, so only imperial sends unit params. Display symbols come from `UNIT_LABELS`, not from the API's `*_units`.
 
 ## API quirks (checked against the live APIs)
 
-- Forecast `current.time` is local wall-clock time with no offset. The offset comes separately in `utc_offset_seconds` and `timezone_abbreviation`.
+- Forecast times (`current.time`, `hourly.time`, `daily.sunrise`/`sunset`) are local wall-clock times with no offset. The offset comes separately in `utc_offset_seconds` and `timezone_abbreviation`.
+- Hourly and daily data are parallel arrays. Values can be `null`. `forecast_hours` counts from the current hour, and `forecast_days` from today.
+- Polar night/day: `sunrise == sunset` (both midnight), which is parsed as `None`.
 - Geocoding with no match returns HTTP 200 and leaves out the `results` key.
 - ipinfo `loc` is a `"lat,lon"` string, and it's missing for private ("bogon") IPs.
 - Windows: piped stdout defaults to cp1252, so the CLI forces UTF-8 output (`_use_utf8_output`).

@@ -9,11 +9,9 @@ from collections.abc import Callable
 from functools import partial
 from typing import Any
 
-import httpx
-
 from desk_rain.core.errors import LocationError, ServiceUnavailableError
 from desk_rain.core.geocoding import search_place
-from desk_rain.core.http import get_json
+from desk_rain.core.http import FetchJson
 from desk_rain.core.models import Location, make_location
 
 IPINFO_URL = "https://ipinfo.io/json"
@@ -21,14 +19,14 @@ IPINFO_URL = "https://ipinfo.io/json"
 type LocationSource = Callable[[], Location]
 
 
-def locate_by_ip(http_client: httpx.Client) -> Location:
+def locate_by_ip(fetch_json: FetchJson) -> Location:
     """Approximate (city-level) location from the public IP address, via ipinfo.io.
 
     Raises:
         LocationError: the lookup failed or returned no usable coordinates.
     """
     try:
-        payload = get_json(http_client, IPINFO_URL)
+        payload = fetch_json(IPINFO_URL, None)
     except ServiceUnavailableError as exc:
         raise LocationError(f"Could not detect your location ({exc}) Try --city.") from exc
     return parse_ipinfo_response(payload)
@@ -54,7 +52,7 @@ def parse_ipinfo_response(payload: dict[str, Any]) -> Location:
 
 
 def resolve_location_source(
-    http_client: httpx.Client,
+    fetch_json: FetchJson,
     *,
     city: str | None = None,
     latitude: float | None = None,
@@ -70,5 +68,5 @@ def resolve_location_source(
         fixed_location = make_location(latitude, longitude)  # validate eagerly
         return lambda: fixed_location
     if city:
-        return partial(search_place, http_client, city)
-    return partial(locate_by_ip, http_client)
+        return partial(search_place, fetch_json, city)
+    return partial(locate_by_ip, fetch_json)
