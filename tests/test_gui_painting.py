@@ -2,15 +2,25 @@
 thing. Exact looks are checked by eye; these catch crashes and regressions like a blank card."""
 
 from dataclasses import replace
+from datetime import date
 
 import pytest
+from PySide6.QtCore import QSize
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QMenu
 
 from desk_rain.core.alerts import Alert
 from desk_rain.core.models import ForecastQuery, Units, WeatherReport, make_location
 from desk_rain.core.weather_client import parse_forecast
-from desk_rain.gui.card_painter import CARD_SIZE, render_card
+from desk_rain.gui.card_painter import CARD_SIZE, day_column_at, day_column_rect, render_card
+from desk_rain.gui.detail_painter import (
+    chart_layout,
+    labelled_hours,
+    render_banner,
+    render_chart,
+)
+from desk_rain.gui.detail_view_model import to_detail_view_model
+from desk_rain.gui.detail_window import build_detail_window, show_details
 from desk_rain.gui.menu import SEPARATOR, MenuItem, fill_menu
 from desk_rain.gui.scene import DayPhase, Precipitation, SceneSpec
 from desk_rain.gui.tray import temperature_icon
@@ -108,3 +118,97 @@ def test_menu_is_built_from_items(qapp) -> None:
 
 def test_alert_record_is_plain_data() -> None:
     assert Alert("k", "t", "m") == Alert("k", "t", "m")
+
+
+# --- Card click targets ----------------------------------------------------------------------
+
+
+def test_day_columns_can_be_hit() -> None:
+    width = CARD_SIZE.width()
+    first, last = day_column_rect(0, 5, width), day_column_rect(4, 5, width)
+
+    assert day_column_at(first.center().x(), first.center().y(), 5, width) == 0
+    assert day_column_at(last.center().x(), last.center().y(), 5, width) == 4
+    assert day_column_at(first.center().x(), 20, 5, width) is None  # the header, not a day
+    assert day_column_at(10, 150, 0, width) is None  # no days loaded
+
+
+# --- Detail window ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def detail_report(load_fixture) -> WeatherReport:
+    forecast = parse_forecast(
+        load_fixture("forecast_detail_imperial.json"),
+        ForecastQuery(Units.IMPERIAL, daily_days=2, hourly_days=2),
+    )
+    return WeatherReport(make_location(39.74, -104.99, city="Denver"), forecast)
+
+
+@pytest.mark.parametrize("day", [None, date(2026, 12, 29)])
+def test_banner_and_chart_render(qapp, detail_report, day) -> None:
+    vm = to_detail_view_model(ViewState(report=detail_report), day)
+    size = QSize(900, 180)
+
+    banner = render_banner(vm, 2.0, size, 1.5)
+    chart = render_chart(vm, size, 1.5)
+
+    assert banner.size() == size * 1.5 and chart.size() == size * 1.5
+    assert _pixel(banner, 700, 90).alpha() == 255  # the sky fills the banner
+    painted = sum(
+        _pixel(chart, x, y).alpha() > 0 for x in range(0, 1350, 9) for y in range(0, 270, 9)
+    )
+    assert painted > 50  # a curve and labels, at least
+
+
+def test_wet_hours_get_rain_bars(qapp, detail_report) -> None:
+    vm = to_detail_view_model(ViewState(report=detail_report), date(2026, 12, 29))
+    size = QSize(960, 180)
+    _, bars = chart_layout(size.width(), size.height())
+    chart = render_chart(vm, size, 1.0).toImage()
+    step = bars.width() / 24
+
+    def blue_at(hour: int) -> bool:
+        colour = chart.pixelColor(
+            round(bars.left() + (hour + 0.5) * step), round(bars.bottom() - 3)
+        )
+        return colour.alpha() > 0 and colour.blue() > colour.red() + 40
+
+    assert blue_at(15)  # heavy snow in the afternoon
+    assert not blue_at(3)  # dry before dawn
+
+
+def test_chart_with_no_hours_is_blank(qapp) -> None:
+    vm = to_detail_view_model(ViewState(), None)
+    chart = render_chart(vm, QSize(300, 100), 1.0)
+    assert _pixel(chart, 150, 50).alpha() == 0
+
+
+def test_detail_window_fills_from_the_view_model(qtbot, detail_report) -> None:
+    widgets = build_detail_window()
+    qtbot.addWidget(widgets.window)
+    vm = to_detail_view_model(ViewState(report=detail_report), date(2026, 12, 29))
+
+    show_details(widgets, vm)
+
+    assert widgets.window.windowTitle() == "desk-rain · Denver"
+    visible_days = [day for day in widgets.days if not day.button.isHidden()]
+    assert [day.name.text() for day in visible_days] == ["Today", "Tue 29"]
+    assert widgets.days[1].button.isChecked() and not widgets.days[0].button.isChecked()
+    tiles = {tile.title.text(): tile for tile in widgets.tiles}
+    assert tiles["Precipitation"].value.text() == "0.52 in"
+    assert not tiles["Humidity"].meter.isHidden()
+    assert tiles["Wind"].meter.isHidden()  # no scale for wind
+
+
+@pytest.mark.parametrize(
+    ("now_index", "expected"),
+    [
+        (None, [0, 3, 6, 9, 12, 15, 18, 21]),
+        (12, [0, 3, 6, 9, 12, 15, 18, 21]),  # "Now" replaces the 12 PM label
+        (13, [0, 3, 6, 9, 13, 15, 18, 21]),  # 12 PM is too close: dropped
+        (23, [0, 3, 6, 9, 12, 15, 18, 21, 23]),
+    ],
+)
+def test_chart_labels_never_crowd_now(now_index, expected) -> None:
+    assert labelled_hours(24, now_index) == expected

@@ -9,14 +9,16 @@ and the UI never freezes.
 import sys
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
+from datetime import date
 from functools import partial
 from pathlib import Path
 
 import httpx
-from PySide6.QtCore import QPoint, QThreadPool, QTimer
-from PySide6.QtGui import QKeySequence, QShortcut
+from PySide6.QtCore import QPoint, Qt, QThreadPool, QTimer
+from PySide6.QtGui import QCursor, QKeySequence, QShortcut
 from PySide6.QtWidgets import QApplication, QMenu, QMessageBox, QSystemTrayIcon
 
+from desk_rain.core.air_quality import fetch_air_quality
 from desk_rain.core.alerts import Alert, weather_alerts
 from desk_rain.core.config import (
     Config,
@@ -40,9 +42,14 @@ from desk_rain.core.paths import default_cache_dir, default_config_path, default
 from desk_rain.core.service import get_report
 from desk_rain.core.weather_client import fetch_forecast
 from desk_rain.core.wiring import build_fetch_json
+from desk_rain.gui import detail_window as details_window
 from desk_rain.gui import main_window as card
 from desk_rain.gui.animation import start_animation
 from desk_rain.gui.background import run_in_background
+from desk_rain.gui.card_painter import CARD_SIZE, day_column_at
+from desk_rain.gui.detail_animation import start_detail_animation
+from desk_rain.gui.detail_view_model import DAYS_FETCHED, to_detail_view_model
+from desk_rain.gui.detail_window import DetailWindowWidgets, build_detail_window
 from desk_rain.gui.menu import SEPARATOR, MenuItem, fill_menu
 from desk_rain.gui.placement import (
     Point,
@@ -53,7 +60,7 @@ from desk_rain.gui.placement import (
 )
 from desk_rain.gui.settings_dialog import build_settings_dialog, settings_updates
 from desk_rain.gui.tray import build_tray, notify, show_on_tray
-from desk_rain.gui.view_model import DAYS_SHOWN, HOURS_SHOWN, ViewState, to_view_model
+from desk_rain.gui.view_model import ViewState, to_view_model
 
 SEARCH_RESULT_LIMIT = 5
 SHUTDOWN_WAIT_MS = 2000
@@ -63,6 +70,7 @@ SETTLE_MS = 300  # after the window stops moving: snap to edges, remember the po
 ABOUT_HTML = (
     "<b>desk-rain</b><br>A desktop weather card.<br><br>"
     'Weather data by <a href="https://open-meteo.com/">Open-Meteo.com</a> (CC BY 4.0).<br>'
+    "Air quality: Copernicus Atmosphere Monitoring Service, via Open-Meteo.<br>"
     'Icons: <a href="https://github.com/basmilius/weather-icons">Meteocons</a> by Bas Milius (MIT).'
 )
 
@@ -92,6 +100,8 @@ class AppState:
     request_id: int = 0
     # Alerts already shown this session (see core.alerts), so each is shown once.
     notified: frozenset[str] = frozenset()
+    # The day open in the detail window; None (or a day no longer forecast) means today.
+    detail_day: date | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -105,6 +115,9 @@ class Controller:
     forget_current_place: Callable[[], None]
     open_search: Callable[[], None]
     open_settings: Callable[[], None]
+    open_details: Callable[[int | None], None]  # day index; None: today
+    select_day: Callable[[int], None]
+    click_card: Callable[[int, int], None]  # (x, y) within the card
     menu_items: Callable[[], tuple[MenuItem, ...]]
     state: Callable[[], AppState]
 
@@ -128,8 +141,10 @@ def create_controller(
     send_alert: Callable[[Alert], None] | None = None,
     quit_app: Callable[[], None] = QApplication.quit,
     auto_refresh_ms: int = AUTO_REFRESH_MS,
+    details: DetailWindowWidgets | None = None,
 ) -> Controller:
-    """Wire up the card. ``send_alert`` defaults to tray notifications (none without a tray)."""
+    """Wire up the card and the detail window (built here unless passed in). ``send_alert``
+    defaults to tray notifications (none without a tray)."""
     if send_alert is None:
         send_alert = partial(notify, tray) if tray is not None else (lambda _alert: None)
     try:
@@ -142,6 +157,8 @@ def create_controller(
         to_view_model(holder[0].view),
         details_wanted=lambda: card.pointer_over(widgets) and not widgets.search_field.isVisible(),
     )
+    details = details if details is not None else build_detail_window()
+    detail_animator = start_detail_animation(details)
 
     def state() -> AppState:
         return holder[0]
@@ -150,6 +167,7 @@ def create_controller(
         holder[0] = new_state
         view_model = to_view_model(new_state.view)
         animator.show(view_model)
+        detail_animator.show(to_detail_view_model(new_state.view, new_state.detail_day))
         if tray is not None:
             show_on_tray(tray, view_model)
 
@@ -173,6 +191,7 @@ def create_controller(
         """Make the window match the desktop settings."""
         card.set_always_on_top(widgets, bool(config.always_on_top))
         animator.set_animated(config.animations is not False)
+        detail_animator.set_animated(config.animations is not False)
 
     def save_settings(save: Callable[[], Config]) -> Config | None:
         try:
@@ -213,6 +232,48 @@ def create_controller(
         )
         for alert in alerts:
             send_alert(alert)
+
+    # --- Detail window ----------------------------------------------------------------------
+
+    def forecast_days() -> tuple[date, ...]:
+        report = state().view.report
+        return tuple(day.day for day in report.forecast.daily) if report else ()
+
+    def select_day(index: int) -> None:
+        days = forecast_days()
+        if 0 <= index < len(days):
+            set_state(replace(state(), detail_day=days[index]))
+
+    def step_day(step: int) -> None:
+        days = forecast_days()
+        current = state().detail_day
+        index = days.index(current) if current in days else 0
+        select_day(min(len(days) - 1, max(0, index + step)))
+
+    def open_details(index: int | None = None) -> None:
+        if index is None:
+            set_state(replace(state(), detail_day=None))
+        else:
+            select_day(index)
+        if not details.window.isVisible():
+            # Open on the card's screen; after that the window stays where the user puts it.
+            details_window.centre_on(details, card.available_area(widgets))
+        details_window.reveal_details(details)
+        detail_animator.redraw_now()  # no blank frame while the timer wakes up
+
+    def click_card(x: int, y: int) -> None:
+        """A click on the card opens the details: of that day, when a day column was hit."""
+        frame = animator.state()
+        day_count = len(frame.view_model.daily)
+        details_shown = frame.hover > 0.5  # the day columns are on the hover view
+        index = day_column_at(x, y, day_count, CARD_SIZE.width()) if details_shown else None
+        open_details(index)
+
+    def on_card_clicked() -> None:
+        if widgets.was_dragged():
+            return
+        position = widgets.handle.mapFromGlobal(QCursor.pos())
+        click_card(position.x(), position.y())
 
     # --- Places -----------------------------------------------------------------------------
 
@@ -323,6 +384,7 @@ def create_controller(
         visible = widgets.window.isVisible()
         window_items = [MenuItem("Hide" if visible else "Show", toggle_window)] if tray else []
         return (
+            MenuItem("Details…", partial(open_details, None)),
             MenuItem("Refresh", partial(load_weather, True), shortcut_hint="F5"),
             MenuItem("Search for a place…", open_search),
             MenuItem("Places", children=tuple(places)),
@@ -384,6 +446,15 @@ def create_controller(
     escape.activated.connect(lambda: card.hide_search(widgets))
     refresh = QShortcut(QKeySequence(QKeySequence.StandardKey.Refresh), widgets.window)
     refresh.activated.connect(partial(load_weather, True))
+    widgets.handle.clicked.connect(on_card_clicked)
+    details.day_group.idClicked.connect(select_day)
+    for keys, action in (
+        (QKeySequence.StandardKey.Cancel, details.window.hide),
+        (QKeySequence.StandardKey.Refresh, partial(load_weather, True)),
+        (Qt.Key.Key_Left, partial(step_day, -1)),
+        (Qt.Key.Key_Right, partial(step_day, 1)),
+    ):
+        QShortcut(QKeySequence(keys), details.window).activated.connect(action)
     if tray is not None:
         tray.activated.connect(
             lambda reason: (
@@ -405,6 +476,9 @@ def create_controller(
         forget_current_place,
         open_search,
         open_settings,
+        open_details,
+        select_day,
+        click_card,
         menu_items,
         state,
     )
@@ -425,10 +499,16 @@ def production_services(
                 fetch_json, city=config.city, latitude=config.latitude, longitude=config.longitude
             )
         )
-        # Hourly: the details curve and the "rain soon" alert. Daily: today's high/low,
-        # sunrise/sunset for the sky colours, and the day columns.
-        query = ForecastQuery(config.units or Units.IMPERIAL, HOURS_SHOWN, DAYS_SHOWN)
-        return get_report(locate, partial(fetch_forecast, fetch_json), query)
+        # Whole days, hourly and daily, for the detail window. The card shows the start of it:
+        # the next 12 hours (also used by the "rain soon" alert) and 5 days.
+        units = config.units or Units.IMPERIAL
+        query = ForecastQuery(units, daily_days=DAYS_FETCHED, hourly_days=DAYS_FETCHED)
+        return get_report(
+            locate,
+            partial(fetch_forecast, fetch_json),
+            query,
+            fetch_air_quality=partial(fetch_air_quality, fetch_json),
+        )
 
     position_path = state_dir / "window.json"
     return Services(

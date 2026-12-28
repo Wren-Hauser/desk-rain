@@ -14,8 +14,15 @@ A small borderless card that sits in a corner of your screen. Its background is 
 
 - **Glance:** temperature, conditions and today's high and low.
 - **Hover:** the card fades to the next 12 hours (a temperature curve with rain chances) and the next 5 days.
+- **Click** the card (or a day on it) to open the **detail window**: a full-size view with an animated sky banner and 7 days to click through. For each day it shows:
+  - an hour-by-hour chart: temperature, plus precipitation amounts and chances
+  - feels-like, precipitation (rain and snow amounts, how many hours), wind and gusts, humidity and dew point
+  - pressure and its trend, UV index, air quality (US AQI, about 5 days ahead), visibility, cloud cover, and daylight and sunshine
+
+  Use ← and → to change day, and Esc to close.
 - **Move it:** drag it anywhere. Near an edge it snaps neatly into place, and it remembers where you left it.
 - **Right-click** (or the tray icon):
+  - Details
   - Refresh (F5)
   - Search for a place: if several places share the name, you pick one
   - **Places**: switch between saved places and My location, or save the place you're looking at
@@ -85,4 +92,4 @@ uv run ruff check .  # lint
 uv run black .       # format
 ```
 
-Weather data by [Open-Meteo.com](https://open-meteo.com/) (CC BY 4.0). Weather icons are [Meteocons](https://github.com/basmilius/weather-icons) by Bas Milius (MIT; see `src/desk_rain/gui/icons/`).
+Weather data by [Open-Meteo.com](https://open-meteo.com/) (CC BY 4.0). Air quality data: Copernicus Atmosphere Monitoring Service, via Open-Meteo. Weather icons are [Meteocons](https://github.com/basmilius/weather-icons) by Bas Milius (MIT; see `src/desk_rain/gui/icons/`).

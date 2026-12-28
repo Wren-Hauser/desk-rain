@@ -71,3 +71,15 @@ def test_missing_daily_section_leaves_high_low_out(load_fixture) -> None:
     )
     view_model = to_view_model(ViewState(report=WeatherReport(make_location(1, 2), forecast)))
     assert (view_model.high_low, view_model.hourly, view_model.daily) == ("", (), ())
+
+
+def test_card_hours_start_now_when_whole_days_are_fetched(load_fixture) -> None:
+    forecast = parse_forecast(
+        load_fixture("forecast_detail_imperial.json"),
+        ForecastQuery(Units.IMPERIAL, daily_days=2, hourly_days=2),
+    )
+    view_model = to_view_model(ViewState(report=WeatherReport(make_location(1, 2), forecast)))
+
+    # Observed at 2:15 PM: the 2 PM hour is "Now", and the hours before it are left out.
+    assert [hour.label for hour in view_model.hourly[:3]] == ["Now", "3 PM", "4 PM"]
+    assert len(view_model.hourly) == 12

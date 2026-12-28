@@ -2,6 +2,7 @@
 testable. Text is pre-formatted; the painter only lays it out."""
 
 from dataclasses import dataclass
+from datetime import timedelta
 
 from desk_rain.core.formatting import (
     describe_current_wind,
@@ -10,7 +11,13 @@ from desk_rain.core.formatting import (
     format_hour,
     format_temperature,
 )
-from desk_rain.core.models import Location, WeatherReport, location_display_name
+from desk_rain.core.models import (
+    Forecast,
+    HourlyForecast,
+    Location,
+    WeatherReport,
+    location_display_name,
+)
 from desk_rain.core.wmo_codes import describe_weather_code
 from desk_rain.gui.icons import icon_name
 from desk_rain.gui.scene import IDLE_SCENE, SceneSpec, scene_for
@@ -70,7 +77,7 @@ class ViewModel:
 
 
 def to_view_model(state: ViewState) -> ViewModel:
-    status, status_is_error = _status(state)
+    status, status_is_error = status_line(state)
     report = state.report
     if report is None:
         return ViewModel(
@@ -115,7 +122,7 @@ def to_view_model(state: ViewState) -> ViewModel:
                 temperature_text=format_degrees(hour.temperature),
                 precipitation_probability=hour.precipitation_probability,
             )
-            for index, hour in enumerate(forecast.hourly[:HOURS_SHOWN])
+            for index, hour in enumerate(hours_from_now(forecast)[:HOURS_SHOWN])
         ),
         daily=tuple(
             DaySummary(
@@ -136,7 +143,15 @@ def to_view_model(state: ViewState) -> ViewModel:
     )
 
 
-def _status(state: ViewState) -> tuple[str, bool]:
+def hours_from_now(forecast: Forecast) -> tuple[HourlyForecast, ...]:
+    """Pure: the hourly forecast from the current hour on. The desktop app fetches whole days
+    (for the detail window), which start at midnight."""
+    now = forecast.current.observed_at
+    return tuple(hour for hour in forecast.hourly if hour.time + timedelta(hours=1) > now)
+
+
+def status_line(state: ViewState) -> tuple[str, bool]:
+    """Pure: (status text, is it an error?). Errors keep the last report on show."""
     if state.error and state.report is not None:
         return f"{state.error} Showing the last update.", True
     if state.error:

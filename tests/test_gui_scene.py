@@ -136,3 +136,50 @@ def test_lightning_strikes_once_per_period_and_only_in_storms() -> None:
     assert sum(1 for brightness, _ in samples if brightness > 0.5) < 25  # a flash, not a glow
     assert scene.lightning(replace(storm, thunder=False), 3.0) == (0.0, 0)
     assert scene.bolt(4, WIDTH, HEIGHT) == scene.bolt(4, WIDTH, HEIGHT)
+
+
+# --- Wider skies (the detail window's banner) ---------------------------------------------------
+
+RAIN = SceneSpec(DayPhase.DAY, 0.9, Precipitation.RAIN, 1.0, 0.0)
+
+
+def test_the_card_counts_as_one_sky_wide() -> None:
+    assert scene.widths(320, 220) == 1.0
+    assert scene.widths(100, 220) == 1.0  # narrower never thins things out
+    assert scene.widths(10_000, 100) == scene.MAX_WIDTHS
+
+
+def test_a_wide_sky_is_as_busy_as_the_card() -> None:
+    card = scene.streaks(RAIN, 1.0, 320, 220)
+    wide = scene.streaks(RAIN, 1.0, 960, 220)
+
+    assert len(wide) == pytest.approx(3 * len(card), abs=1)
+    assert wide[: len(card)] != card  # same seeds, spread over a wider span
+    assert all(-40 <= streak.x1 <= 1000 for streak in wide)
+
+
+def test_clouds_keep_the_card_size_on_a_wide_sky() -> None:
+    overcast = SceneSpec(DayPhase.DAY, 1.0, Precipitation.NONE, 0, 0)
+    card = scene.clouds(overcast, 0, 320, 220)
+    wide = scene.clouds(overcast, 0, 960, 220)
+
+    assert len(wide) == 3 * len(card)
+    assert max(cloud.scale for cloud in wide) <= max(cloud.scale for cloud in card) * 1.01
+
+
+def test_a_future_day_is_drawn_in_daylight() -> None:
+    snowy = replace(TODAY, weather_code=73, wind_speed_max=40.0, wind_direction_dominant=270)
+
+    spec = scene.scene_for_day(snowy, Units.IMPERIAL)
+
+    assert (spec.phase, spec.precipitation) == (DayPhase.DAY, Precipitation.SNOW)
+    assert spec.wind > 0  # from the west: drifts right
+    assert scene.scene_for_day(replace(TODAY, wind_speed_max=None), Units.IMPERIAL).wind == 0
+
+
+def test_backdrop_is_dark_and_follows_the_sky() -> None:
+    day = scene.backdrop_colour(SceneSpec(DayPhase.DAY, 0, Precipitation.NONE, 0, 0))
+    night = scene.backdrop_colour(SceneSpec(DayPhase.NIGHT, 0, Precipitation.NONE, 0, 0))
+
+    assert max(day) < 110 and max(night) < 110  # white text stays readable
+    assert day != night

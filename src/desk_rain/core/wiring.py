@@ -6,6 +6,7 @@ from pathlib import Path
 
 import httpx
 
+from desk_rain.core.air_quality import AIR_QUALITY_URL
 from desk_rain.core.cache import with_cache
 from desk_rain.core.geocoding import GEOCODING_URL
 from desk_rain.core.http import FetchJson, get_json
@@ -18,6 +19,7 @@ _DAY = 24 * 60 * _MINUTE
 
 CACHE_TTL_SECONDS: dict[str, float] = {
     FORECAST_URL: 10 * _MINUTE,  # Open-Meteo refreshes current conditions every 15 min
+    AIR_QUALITY_URL: 30 * _MINUTE,  # hourly data; the models update a few times a day
     IPINFO_URL: 1 * _DAY,  # long enough to save requests; --refresh after changing networks
     GEOCODING_URL: 30 * _DAY,  # place coordinates essentially never change
 }

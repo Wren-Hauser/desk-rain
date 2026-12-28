@@ -31,7 +31,13 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
   - `app.py`: `main()`, the controller (`create_controller`) and production wiring (`production_services`).
   - `view_model.py`: pure `ViewState -> ViewModel` (pre-formatted text plus the `SceneSpec`), with no Qt.
   - `scene.py`: pure, no Qt. Turns conditions into a `SceneSpec` (clouds, precipitation, wind drift, day phase), and gives the position of every drop, flake, cloud, gust and lightning flash as a **function of time `t`**. There's no per-frame state, so any frame can be reproduced and tested.
-  - `card_painter.py`: `render_card(view_model, t, hover, size, dpr) -> QPixmap`. Stateless drawing of the sky, then the at-rest text cross-faded with the details (hourly curve, days). Cloud sprites and icons are cached with `lru_cache`.
+  - `card_painter.py`: `render_card(view_model, t, hover, size, dpr) -> QPixmap`. Stateless: the sky, then the at-rest text cross-faded with the details (hourly curve, days). `day_column_at()` hit-tests the day columns, so a click opens that day.
+  - `sky_painter.py`: `paint_sky()`, shared by the card and the detail banner. A wider sky gets proportionally more particles and clouds (`scene.widths()`), so it looks as busy as the card. `paint_kit.py`: shared helpers (shadowed text, fonts, pens, icons). Cloud sprites and icons are cached with `lru_cache`.
+  - The detail window (opened by clicking the card or the Details menu item):
+    - `detail_view_model.py`: pure `(ViewState, selected day) -> DetailViewModel`. Each tile is one small function in `TILE_BUILDERS`; to add a metric, add a builder.
+    - `detail_window.py`: builds an ordinary (decorated, resizable) window: banner, day buttons (a `QButtonGroup` whose ids are day indexes), chart, a tile grid.
+    - `detail_painter.py`: `render_banner()` and `render_chart()`.
+    - `detail_animation.py`: animates the banner; repaints the chart only when its data or size changes. Sizes are polled each tick, so no resize event handler is needed.
   - `animation.py`: the frame timer. It holds one frozen `FrameState` (view model, hover amount, animated flag), eases hover, and picks 30 or 15 fps from the scene. It idles while hidden and redraws still scenes only when something changed.
   - `main_window.py`: the borderless, translucent `Qt.Tool` card, plus helpers to drive it.
   - `menu.py`: `MenuItem` records → `QMenu`. The controller rebuilds the menu from state on `aboutToShow`, and the tray shares the same menu.
@@ -57,7 +63,8 @@ The code is functional, not object-oriented. Keep it that way:
 - **Qt without OO:**
   - Never subclass Qt classes. Build widgets in functions that return a frozen record of widget references (`MainWindowWidgets`), and connect signals to closures.
   - No event overrides either:
-    - Dragging and the context menu come from a transparent `QPushButton` over the card (`pressed` → `windowHandle().startSystemMove()`; `customContextMenuRequested`).
+    - Dragging, clicking and the context menu come from a transparent `QPushButton` over the card. Between `pressed` and `released` the card follows the pointer (`startSystemMove` does nothing for this window on Windows). `clicked` also fires after a drag, so check `widgets.was_dragged()` first. `customContextMenuRequested` opens the menu.
+    - Labels laid over a button (the detail window's day buttons) set `WA_TransparentForMouseEvents`, so clicks reach the button.
     - Hover is polled in the animation tick (`QCursor.pos()`).
     - Moves are seen via `windowHandle().xChanged`/`yChanged`, which drive a debounced snap-and-save.
   - Controller state is one immutable `AppState` in a single-cell holder, replaced through `set_state()`, which also repaints from the pure view model.
@@ -75,7 +82,7 @@ The code is functional, not object-oriented. Keep it that way:
 
 ## How a request flows
 
-Front ends call only `get_report(locate, fetch_forecast, query)` (`core/service.py`). `resolve_location_source()` (`core/location.py`) returns the `locate` function, picked by precedence: coordinates > city (Open-Meteo geocoding) > IP lookup (ipinfo.io, no token). It fetches nothing until that function is called.
+Front ends call only `get_report(locate, fetch_forecast, query, fetch_air_quality=None)` (`core/service.py`). Air quality (`core/air_quality.py`, Open-Meteo's CAMS-based API) is optional: if it fails, the report still comes back, with `air_quality=None`. `resolve_location_source()` (`core/location.py`) returns the `locate` function, picked by precedence: coordinates > city (Open-Meteo geocoding) > IP lookup (ipinfo.io, no token). It fetches nothing until that function is called.
 
 - **Settings:** precedence is CLI flags > config file > defaults (`cli/settings.py`). Any location flag replaces the config's location entirely. The config is `config.toml` in the platformdirs user config dir (`desk-rain config path` prints it), and it's validated strictly: unknown keys are errors.
   - The CLI only reads it. The GUI writes it through `save_config_updates()` and `save_places()`, both via `_rewrite_config()` (tomlkit, keeping comments, atomic replace). The pure `update_config_text()`/`replace_places_text()` validate the result before anything is written.
@@ -84,11 +91,13 @@ Front ends call only `get_report(locate, fetch_forecast, query)` (`core/service.
   - Window position isn't a preference: it lives in `window.json` in the platformdirs user state dir.
 - **HTTP stack:** `core/wiring.build_fetch_json()` composes `get_json` (one `httpx.Client`, 5 s timeout) → `with_retry` (3 attempts, backoff 0.5 s/1 s, `TransientServiceError` only) → `with_cache`. The cache is outermost, so a hit skips the network entirely.
 - **Retries:** timeouts, connection errors and 5xx raise `TransientServiceError` and are retried. Other 4xx, including 429, raise plain `ServiceUnavailableError` and aren't (ipinfo's limits are monthly).
-- **Cache:** raw JSON payloads (not parsed models), one file per request in the platformdirs user cache dir. TTLs are per URL in `CACHE_TTL_SECONDS`: forecast 10 min, IP 1 day, geocoding 30 days. `--refresh` skips reads but still writes. Cache failures are logged and ignored, never raised.
+- **Cache:** raw JSON payloads (not parsed models), one file per request in the platformdirs user cache dir. TTLs are per URL in `CACHE_TTL_SECONDS`: forecast 10 min, air quality 30 min, IP 1 day, geocoding 30 days. `--refresh` skips reads but still writes. Cache failures are logged and ignored, never raised.
 - **Output:** `auto` uses rich when stdout is a TTY and plain text otherwise. `--plain` and `--json` force a format. JSON keys are `location`, `current`, `hourly`, `daily` (lists, empty when not requested).
 - **Logging:** module loggers under `desk_rain`. `--verbose` attaches a stderr handler only for the duration of `main()`.
 - **Errors:** core functions raise only `DeskRainError` subclasses, with messages fit to show the user. The CLI catches `DeskRainError`, prints it to stderr and exits 1; argparse usage errors exit 2.
 - **Units:** imperial is the default. Open-Meteo defaults to metric, so only imperial sends unit params. Display symbols come from `UNIT_LABELS`, not from the API's `*_units`.
+- **Forecast shape:** `ForecastQuery.hourly_hours` counts hours from now (`forecast_hours`); `hourly_days` asks for whole days from midnight (no `forecast_hours`). The desktop app fetches 7 whole days for the detail window, and the card takes its next 12 hours from that (`view_model.hours_from_now`).
+- **Extra detail is optional.** Pressure, UV, gusts, visibility, amounts and so on are listed once in the `_*_EXTRAS` tables in `weather_client.py`, and they parse as `None` when absent. That way older cached responses and the CLI fixtures still parse.
 
 ## API quirks (checked against the live APIs)
 
@@ -96,6 +105,9 @@ Front ends call only `get_report(locate, fetch_forecast, query)` (`core/service.
 - Hourly and daily data are parallel arrays. Values can be `null`. `forecast_hours` counts from the current hour, and `forecast_days` from today.
 - Polar night/day: `sunrise == sunset` (both midnight), which is parsed as `None`.
 - Geocoding with no match returns HTTP 200 and leaves out the `results` key.
+- Units that don't follow the unit params: `pressure_msl` is always hPa (`format_pressure` converts to inHg). `visibility` is in feet with imperial units and metres otherwise. `snowfall_sum` is in inches (imperial) or centimetres, not mm.
+- Daily `rain_sum` leaves out `showers_sum`; the parser adds them together.
+- Air quality: `forecast_days` is at most 7, but the models reach only about 5 days. Later hours come back as `null`.
 - ipinfo `loc` is a `"lat,lon"` string, and it's missing for private ("bogon") IPs.
 - Windows: piped stdout defaults to cp1252, so the CLI forces UTF-8 output (`_use_utf8_output`).
 
