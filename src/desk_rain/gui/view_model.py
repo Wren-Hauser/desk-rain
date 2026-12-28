@@ -1,18 +1,23 @@
-"""What the main window shows, derived purely from state. No Qt here, so it's trivially testable."""
+"""What the weather card shows, derived purely from state. No Qt here, so it's trivially
+testable. Text is pre-formatted; the painter only lays it out."""
 
 from dataclasses import dataclass
 
 from desk_rain.core.formatting import (
     describe_current_wind,
     format_clock_time,
-    format_precipitation,
+    format_degrees,
+    format_hour,
     format_temperature,
 )
 from desk_rain.core.models import Location, WeatherReport, location_display_name
 from desk_rain.core.wmo_codes import describe_weather_code
-from desk_rain.gui.icons import UNKNOWN_ICON, icon_name
+from desk_rain.gui.icons import icon_name
+from desk_rain.gui.scene import IDLE_SCENE, SceneSpec, scene_for
 
 PLACEHOLDER = "--"
+HOURS_SHOWN = 12
+DAYS_SHOWN = 5
 
 
 @dataclass(frozen=True, slots=True)
@@ -20,64 +25,118 @@ class ViewState:
     report: WeatherReport | None = None
     busy: bool = False
     error: str | None = None
-    # A place picked in the search box; None means the default (config file, else IP address).
+    # A place picked by search or from saved places; None means the default location (config
+    # file, else IP address).
     searched_location: Location | None = None
 
 
 @dataclass(frozen=True, slots=True)
-class ViewModel:
+class HourPoint:
+    label: str  # "3 PM"
+    temperature: float  # for plotting
+    temperature_text: str  # "49°"
+    precipitation_probability: int | None
+
+
+@dataclass(frozen=True, slots=True)
+class DaySummary:
+    label: str  # "Today", "Tue"
     icon_name: str
-    temperature: str
+    high: str
+    low: str
+    precipitation_probability: int | None
+
+
+@dataclass(frozen=True, slots=True)
+class ViewModel:
+    scene: SceneSpec
+    # At rest
+    temperature: str  # "49°"
     condition: str
-    feels_like: str
     location: str
-    details: str
+    high_low: str  # "H 52°  L 38°"
+    feels_like: str
+    # In the hover view
+    details: str  # "Humidity 63% · Wind 7 mph W"
+    hourly: tuple[HourPoint, ...]
+    daily: tuple[DaySummary, ...]
+    # Status and chrome
     updated: str
     status: str
     status_is_error: bool
     busy: bool
-    can_return_to_my_location: bool
+    tray_text: str  # fits a tray icon: "49°"
+    summary: str  # one line for the tray tooltip and screen readers
 
 
 def to_view_model(state: ViewState) -> ViewModel:
     status, status_is_error = _status(state)
-    common = {
-        "status": status,
-        "status_is_error": status_is_error,
-        "busy": state.busy,
-        "can_return_to_my_location": state.searched_location is not None and not state.busy,
-    }
-    if state.report is None:
+    report = state.report
+    if report is None:
         return ViewModel(
-            icon_name=UNKNOWN_ICON,
+            scene=IDLE_SCENE,
             temperature=PLACEHOLDER,
             condition="",
-            feels_like="",
             location="",
+            high_low="",
+            feels_like="",
             details="",
+            hourly=(),
+            daily=(),
             updated="",
-            **common,
+            status=status or "Waiting for weather…",
+            status_is_error=status_is_error,
+            busy=state.busy,
+            tray_text=PLACEHOLDER,
+            summary="desk-rain: no weather yet",
         )
 
-    current, units = state.report.forecast.current, state.report.forecast.current.units
+    forecast = report.forecast
+    current, units = forecast.current, forecast.current.units
+    today = forecast.daily[0] if forecast.daily else None
+    condition = describe_weather_code(current.weather_code)
+    location = location_display_name(report.location)
     return ViewModel(
-        icon_name=icon_name(current.weather_code, current.is_day),
-        temperature=format_temperature(current.temperature, units),
-        condition=describe_weather_code(current.weather_code),
-        feels_like=f"Feels like {format_temperature(current.apparent_temperature, units)}",
-        location=location_display_name(state.report.location),
-        details=(
-            f"Humidity {current.relative_humidity}% · {describe_current_wind(current)} · "
-            f"Precip {format_precipitation(current.precipitation, units)}"
+        scene=scene_for(current, today),
+        temperature=format_degrees(current.temperature),
+        condition=condition,
+        location=location,
+        high_low=(
+            f"H {format_degrees(today.temperature_max)}  L {format_degrees(today.temperature_min)}"
+            if today
+            else ""
+        ),
+        feels_like=f"Feels like {format_degrees(current.apparent_temperature)}",
+        details=f"Humidity {current.relative_humidity}% · {describe_current_wind(current)}",
+        hourly=tuple(
+            HourPoint(
+                label="Now" if index == 0 else format_hour(hour.time),
+                temperature=hour.temperature,
+                temperature_text=format_degrees(hour.temperature),
+                precipitation_probability=hour.precipitation_probability,
+            )
+            for index, hour in enumerate(forecast.hourly[:HOURS_SHOWN])
+        ),
+        daily=tuple(
+            DaySummary(
+                label="Today" if index == 0 else f"{day.day:%a}",
+                icon_name=icon_name(day.weather_code, is_day=True),
+                high=format_degrees(day.temperature_max),
+                low=format_degrees(day.temperature_min),
+                precipitation_probability=day.precipitation_probability_max,
+            )
+            for index, day in enumerate(forecast.daily[:DAYS_SHOWN])
         ),
         updated=f"Updated {format_clock_time(current.observed_at, with_zone=True)}",
-        **common,
+        status=status,
+        status_is_error=status_is_error,
+        busy=state.busy,
+        tray_text=format_degrees(current.temperature),
+        summary=f"{format_temperature(current.temperature, units)} {condition}, {location}",
     )
 
 
 def _status(state: ViewState) -> tuple[str, bool]:
-    if state.busy:
-        return "Updating…", False
     if state.error and state.report is not None:
         return f"{state.error} Showing the last update.", True
     if state.error:

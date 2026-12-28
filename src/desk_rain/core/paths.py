@@ -14,3 +14,8 @@ def default_config_path() -> Path:
 
 def default_cache_dir() -> Path:
     return platformdirs.user_cache_path(APP_NAME, appauthor=False) / "http"
+
+
+def default_state_dir() -> Path:
+    """App-managed state that isn't a user preference (e.g. where the window was left)."""
+    return platformdirs.user_state_path(APP_NAME, appauthor=False)

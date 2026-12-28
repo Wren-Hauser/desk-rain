@@ -19,15 +19,21 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Layout
 
-- `src/desk_rain/core/`: UI-agnostic logic, including `formatting.py` (value formatters shared by the CLI and GUI). It must never import from `cli` or `gui`.
+- `src/desk_rain/core/`: UI-agnostic logic, including `formatting.py` (value formatters shared by the CLI and GUI) and `alerts.py` (pure "rain soon"/severe-weather alerts, each with a `key` naming the event so a front end shows it once). It must never import from `cli` or `gui`.
 - `src/desk_rain/cli/`:
   - `main.py` parses args and does all the wiring. `main(argv)` takes argv and returns an exit code, so tests call it directly.
   - `settings.py` merges flags with the config file.
   - `render.py` (plain text/JSON) and `render_rich.py` (terminal tables) are pure. They share `core/formatting.py` and `render.forecast_tables()` (table cells), so both show the same data.
 - `src/desk_rain/gui/` (PySide6). It must never import from `cli`.
   - `app.py`: `main()`, the controller (`create_controller`) and production wiring (`production_services`).
-  - `view_model.py`: pure `ViewState -> ViewModel`, with no Qt.
-  - `main_window.py` / `settings_dialog.py`: build widgets and paint or read them.
+  - `view_model.py`: pure `ViewState -> ViewModel` (pre-formatted text plus the `SceneSpec`), with no Qt.
+  - `scene.py`: pure, no Qt. Turns conditions into a `SceneSpec` (clouds, precipitation, wind drift, day phase), and gives the position of every drop, flake, cloud, gust and lightning flash as a **function of time `t`**. There's no per-frame state, so any frame can be reproduced and tested.
+  - `card_painter.py`: `render_card(view_model, t, hover, size, dpr) -> QPixmap`. Stateless drawing of the sky, then the at-rest text cross-faded with the details (hourly curve, days). Cloud sprites and icons are cached with `lru_cache`.
+  - `animation.py`: the frame timer. It holds one frozen `FrameState` (view model, hover amount, animated flag), eases hover, and picks 30 or 15 fps from the scene. It idles while hidden and redraws still scenes only when something changed.
+  - `main_window.py`: the borderless, translucent `Qt.Tool` card, plus helpers to drive it.
+  - `menu.py`: `MenuItem` records → `QMenu`. The controller rebuilds the menu from state on `aboutToShow`, and the tray shares the same menu.
+  - `tray.py`: tray icon (the temperature drawn as an icon) and notifications. `placement.py`: pure snap/restore arithmetic, plus the window-position JSON file.
+  - `settings_dialog.py`: builds the settings form and reads it back.
   - `background.py`: `run_in_background`.
   - `icons.py`: maps WMO codes to bundled Meteocons SVGs in `gui/icons/`. See its `README.md` for the source, licence and a local fix.
 - `tests/`: pytest (+ pytest-qt, offscreen via `QT_QPA_PLATFORM` set in `conftest.py`). HTTP is mocked with `respx` (the `mock_api` fixture), and unmocked requests fail. GUI controller tests use real widgets and a real worker thread, with fake `Services`. The autouse `isolated_user_dirs` fixture points config and cache at `tmp_path` and sets retry delays to zero, so tests never touch real user files or sleep. Sample API responses live in `tests/fixtures/`.
@@ -47,6 +53,10 @@ The code is functional, not object-oriented. Keep it that way:
 - **Errors are exceptions.** This was a deliberate choice over Result types. Exception classes in `core/errors.py` are the one allowed use of inheritance.
 - **Qt without OO:**
   - Never subclass Qt classes. Build widgets in functions that return a frozen record of widget references (`MainWindowWidgets`), and connect signals to closures.
+  - No event overrides either:
+    - Dragging and the context menu come from a transparent `QPushButton` over the card (`pressed` → `windowHandle().startSystemMove()`; `customContextMenuRequested`).
+    - Hover is polled in the animation tick (`QCursor.pos()`).
+    - Moves are seen via `windowHandle().xChanged`/`yChanged`, which drive a debounced snap-and-save.
   - Controller state is one immutable `AppState` in a single-cell holder, replaced through `set_state()`, which also repaints from the pure view model.
   - Cross-thread results go back with `QTimer.singleShot(0, context_object, callback)`, so no custom signals are needed.
 - **GUI threading:**
@@ -54,14 +64,21 @@ The code is functional, not object-oriented. Keep it that way:
   - Every request bumps `AppState.request_id`, and responses from superseded requests are dropped.
   - Bind values into callbacks with `partial`. Never use a lambda over an `except ... as exc` variable: it's unbound when the callback runs.
   - Qt returns `QComboBox` item data as plain `str`, so store `enum.value` and convert back.
+- **Painting cost:** the card redraws at up to 30 fps, so keep `render_card` cheap.
+  - Batch strokes (`drawLines`/`drawPoints` per brightness bucket).
+  - Use flat caps for lines: round caps are ~4× slower to rasterise.
+  - Cache anything whose shape doesn't change frame to frame (`_cloud_sprite`, `_icon_pixmap`).
+  - Measured on Windows: about 3–4% of one core while animating, about 0.5% with animations off.
 
 ## How a request flows
 
 Front ends call only `get_report(locate, fetch_forecast, query)` (`core/service.py`). `resolve_location_source()` (`core/location.py`) returns the `locate` function, picked by precedence: coordinates > city (Open-Meteo geocoding) > IP lookup (ipinfo.io, no token). It fetches nothing until that function is called.
 
 - **Settings:** precedence is CLI flags > config file > defaults (`cli/settings.py`). Any location flag replaces the config's location entirely. The config is `config.toml` in the platformdirs user config dir (`desk-rain config path` prints it), and it's validated strictly: unknown keys are errors.
-  - The CLI only reads it. The GUI settings dialog writes it through `save_config_updates()` (tomlkit, keeping comments). `update_config_text()` validates the result before anything is written.
-  - The GUI's search box is a temporary location. Settings sets the saved default.
+  - The CLI only reads it. The GUI writes it through `save_config_updates()` and `save_places()`, both via `_rewrite_config()` (tomlkit, keeping comments, atomic replace). The pure `update_config_text()`/`replace_places_text()` validate the result before anything is written.
+  - `[desktop]` (always_on_top, animations, notifications) and `[[places]]` (saved places) are desktop-only; the CLI ignores them.
+  - The GUI's search and saved places pick a temporary place to show. Settings sets the default ("My location").
+  - Window position isn't a preference: it lives in `window.json` in the platformdirs user state dir.
 - **HTTP stack:** `core/wiring.build_fetch_json()` composes `get_json` (one `httpx.Client`, 5 s timeout) → `with_retry` (3 attempts, backoff 0.5 s/1 s, `TransientServiceError` only) → `with_cache`. The cache is outermost, so a hit skips the network entirely.
 - **Retries:** timeouts, connection errors and 5xx raise `TransientServiceError` and are retried. Other 4xx, including 429, raise plain `ServiceUnavailableError` and aren't (ipinfo's limits are monthly).
 - **Cache:** raw JSON payloads (not parsed models), one file per request in the platformdirs user cache dir. TTLs are per URL in `CACHE_TTL_SECONDS`: forecast 10 min, IP 1 day, geocoding 30 days. `--refresh` skips reads but still writes. Cache failures are logged and ignored, never raised.

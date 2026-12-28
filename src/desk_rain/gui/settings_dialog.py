@@ -1,4 +1,5 @@
-"""Settings dialog: default location and units, saved to the shared config file.
+"""Settings dialog: default location, units and desktop behaviour, saved to the shared config
+file.
 
 The mapping between config and form is pure (``initial_choice`` / ``settings_updates``); the
 dialog builder only lays out widgets and reads them back.
@@ -9,6 +10,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 
 from PySide6.QtWidgets import (
+    QCheckBox,
     QComboBox,
     QDialog,
     QDialogButtonBox,
@@ -32,6 +34,9 @@ class SettingsChoice:
     location_mode: LocationMode
     city: str
     units: Units
+    always_on_top: bool = False
+    animations: bool = True
+    notifications: bool = True
 
 
 _LOCATION_LABELS = {
@@ -50,13 +55,23 @@ def initial_choice(config: Config) -> SettingsChoice:
         mode = LocationMode.CITY
     else:
         mode = LocationMode.AUTOMATIC
-    return SettingsChoice(mode, config.city or "", config.units or Units.IMPERIAL)
+    return SettingsChoice(
+        mode,
+        config.city or "",
+        config.units or Units.IMPERIAL,
+        always_on_top=bool(config.always_on_top),
+        animations=config.animations is not False,  # on unless turned off
+        notifications=config.notifications is not False,
+    )
 
 
 def settings_updates(choice: SettingsChoice) -> ConfigUpdates:
     """Pure: the config changes for a submitted form. Keys set to None are removed."""
     updates: dict[tuple[str, str], str | float | bool | None] = {
-        ("display", "units"): choice.units.value
+        ("display", "units"): choice.units.value,
+        ("desktop", "always_on_top"): choice.always_on_top,
+        ("desktop", "animations"): choice.animations,
+        ("desktop", "notifications"): choice.notifications,
     }
     if choice.location_mode is LocationMode.AUTOMATIC:
         updates |= {("location", key): None for key in ("city", "latitude", "longitude")}
@@ -93,6 +108,11 @@ def build_settings_dialog(
     for unit in Units:
         units.addItem(_UNIT_LABELS[unit], unit.value)
     units.setCurrentIndex(list(Units).index(choice.units))
+    always_on_top = QCheckBox("Keep above other windows", checked=choice.always_on_top)
+    animations = QCheckBox("Animate the sky (turn off to save battery)", checked=choice.animations)
+    notifications = QCheckBox(
+        "Notify me about rain soon and severe weather", checked=choice.notifications
+    )
 
     buttons = QDialogButtonBox(
         QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
@@ -102,7 +122,12 @@ def build_settings_dialog(
 
     def read_choice() -> SettingsChoice:
         return SettingsChoice(
-            LocationMode(location_mode.currentData()), city.text(), Units(units.currentData())
+            LocationMode(location_mode.currentData()),
+            city.text(),
+            Units(units.currentData()),
+            always_on_top=always_on_top.isChecked(),
+            animations=animations.isChecked(),
+            notifications=notifications.isChecked(),
         )
 
     def sync_enabled_state() -> None:
@@ -121,5 +146,8 @@ def build_settings_dialog(
     form.addRow("Default location", location_mode)
     form.addRow("City", city)
     form.addRow("Units", units)
+    form.addRow("Window", always_on_top)
+    form.addRow("", animations)
+    form.addRow("", notifications)
     form.addRow(buttons)
     return dialog, read_choice

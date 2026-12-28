@@ -15,6 +15,12 @@ FIXTURES_DIR = Path(__file__).parent / "fixtures"
 
 # GUI tests render without opening real windows. Must be set before Qt starts.
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+# The offscreen platform has no font directory of its own; on Windows, use the system's, so
+# text really renders (and Qt doesn't warn on every test).
+if os.name == "nt":
+    os.environ.setdefault(
+        "QT_QPA_FONTDIR", os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts")
+    )
 
 
 @pytest.fixture(autouse=True)

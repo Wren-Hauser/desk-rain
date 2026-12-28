@@ -1,5 +1,7 @@
+from dataclasses import replace
+
 import pytest
-from PySide6.QtWidgets import QComboBox, QDialogButtonBox, QLineEdit
+from PySide6.QtWidgets import QCheckBox, QComboBox, QDialogButtonBox, QLineEdit
 
 from desk_rain.core.config import Config, parse_config, update_config_text
 from desk_rain.core.models import Units
@@ -24,6 +26,13 @@ def test_initial_choice(config: Config, expected: SettingsChoice) -> None:
     assert initial_choice(config) == expected
 
 
+def test_desktop_options_default_to_on_except_always_on_top() -> None:
+    choice = initial_choice(Config())
+    assert (choice.always_on_top, choice.animations, choice.notifications) == (False, True, True)
+    choice = initial_choice(Config(always_on_top=True, animations=False, notifications=False))
+    assert (choice.always_on_top, choice.animations, choice.notifications) == (True, False, False)
+
+
 @pytest.mark.parametrize(
     ("choice", "expected"),
     [
@@ -35,6 +44,8 @@ def test_initial_choice(config: Config, expected: SettingsChoice) -> None:
 def test_settings_updates_applied_to_a_config(choice: SettingsChoice, expected: Config) -> None:
     """End to end through the TOML: starting from a file that has coordinates set."""
     start = "[location]\nlatitude = 1.0\nlongitude = 2.0\n"
+    desktop_defaults = {"always_on_top": False, "animations": True, "notifications": True}
+    expected = replace(expected, **desktop_defaults)
     assert parse_config(update_config_text(start, settings_updates(choice))) == expected
 
 
@@ -52,9 +63,14 @@ def test_dialog_reads_back_the_users_choice(qtbot) -> None:
 
     city.setText("Oslo")
     units.setCurrentIndex(units.findData(Units.METRIC.value))
+    always_on_top, animations, _notifications = dialog.findChildren(QCheckBox)
+    always_on_top.setChecked(True)
+    animations.setChecked(False)
 
     assert ok.isEnabled()
-    assert read_choice() == SettingsChoice(LocationMode.CITY, "Oslo", Units.METRIC)
+    assert read_choice() == SettingsChoice(
+        LocationMode.CITY, "Oslo", Units.METRIC, always_on_top=True, animations=False
+    )
 
 
 def test_coordinates_option_only_when_configured(qtbot) -> None:

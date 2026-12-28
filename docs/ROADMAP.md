@@ -104,12 +104,13 @@ Updated 2:15 PM MST
 
 ## Phase 4: Desktop features
 
-- [ ] System tray icon showing the current temperature
-- [ ] Auto-refresh on an interval
-- [ ] Multiple saved locations
-- [ ] Hourly/daily forecast views and charts
-- [ ] Notifications (rain starting soon, severe conditions)
-- [ ] Optional: Windows Location API provider for more precise location
+- [x] System tray icon showing the current temperature (click to show/hide; shares the card's menu)
+- [x] Auto-refresh on an interval (10 minutes, through the cache)
+- [x] Multiple saved locations (`[[places]]` in the config; Places menu)
+- [x] Hourly/daily forecast views and charts (on hover: 12-hour temperature curve with rain chances, 5 days)
+- [x] Notifications (rain starting soon, severe conditions), each event shown once
+- [x] Redesign: a borderless corner card with an animated sky (rain, snow, sleet, hail, wind, fog, lightning, day/golden hour/night). It snaps to screen edges and remembers its position
+- [ ] Optional: Windows Location API provider for more precise location (deferred)
 
 ## Phase 5: Packaging and distribution
 
