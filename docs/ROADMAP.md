@@ -83,12 +83,12 @@ Updated 2:15 PM MST
 
 ## Phase 2: CLI depth and robustness
 
-- [ ] Forecast output: `--hourly` (next 12–24 h) and `--daily` (7-day high/low, precipitation chance, sunrise/sunset)
-- [ ] Config file in the per-user config dir (via `platformdirs`): default location, units, preferred output
-- [ ] Short-lived cache for weather (about 10 min) and for IP location (about 24 h), to cut API calls and speed up repeat runs
-- [ ] Retry with backoff on temporary failures
-- [ ] Optional nicer terminal output (`rich`), keeping plain output for pipes
-- [ ] Logging behind a `--verbose` flag
+- [x] Forecast output: `--hourly` (next 12–24 h) and `--daily` (7-day high/low, precipitation chance, sunrise/sunset)
+- [x] Config file in the per-user config dir (via `platformdirs`): default location, units, preferred output
+- [x] Short-lived cache for weather (about 10 min) and for IP location (about 24 h), to cut API calls and speed up repeat runs
+- [x] Retry with backoff on temporary failures
+- [x] Optional nicer terminal output (`rich`), keeping plain output for pipes
+- [x] Logging behind a `--verbose` flag
 
 ## Phase 3: Desktop app MVP
 

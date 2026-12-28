@@ -2,23 +2,21 @@
 
 from typing import Any
 
-import httpx
-
 from desk_rain.core.errors import LocationNotFoundError, ServiceUnavailableError
-from desk_rain.core.http import get_json
+from desk_rain.core.http import FetchJson
 from desk_rain.core.models import Location, make_location
 
 GEOCODING_URL = "https://geocoding-api.open-meteo.com/v1/search"
 
 
-def search_place(http_client: httpx.Client, place_name: str) -> Location:
+def search_place(fetch_json: FetchJson, place_name: str) -> Location:
     """Return the best match for ``place_name``.
 
     Raises:
         LocationNotFoundError: nothing matched.
         ServiceUnavailableError: the API failed or returned malformed data.
     """
-    payload = get_json(http_client, GEOCODING_URL, params={"name": place_name, "count": 1})
+    payload = fetch_json(GEOCODING_URL, {"name": place_name, "count": 1})
     return parse_geocoding_response(payload, place_name)
 
 
