@@ -1,14 +1,19 @@
-"""User configuration: a hand-edited TOML file.
+"""User configuration: a TOML file, hand-edited or updated by the GUI's settings screen.
 
 Every field is optional; ``None`` means "not set", so callers can layer
-command-line flags > config file > built-in defaults.
+command-line flags > config file > built-in defaults. Updates go through tomlkit so the
+user's comments and layout survive.
 """
 
 import tomllib
+from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 from typing import Any
+
+import tomlkit
+from tomlkit.exceptions import TOMLKitError
 
 from desk_rain.core.errors import ConfigError
 from desk_rain.core.models import Units, make_location
@@ -48,6 +53,9 @@ CONFIG_TEMPLATE = """\
 # hourly = false       # also show the next 12 hours
 # daily = false        # also show the next 7 days
 """
+
+# (section, key) -> new value, or None to remove the key. Values are plain str/float/bool.
+type ConfigUpdates = Mapping[tuple[str, str], str | float | bool | None]
 
 # (table, key) -> expected Python type(s); used both to reject typos and to type-check values.
 _SCHEMA: dict[str, dict[str, tuple[type, ...]]] = {
@@ -110,6 +118,62 @@ def parse_config(text: str, *, source: str = "config") -> Config:
         hourly=display.get("hourly"),
         daily=display.get("daily"),
     )
+
+
+def update_config_text(text: str, updates: ConfigUpdates, *, source: str = "config") -> str:
+    """Pure: apply ``updates`` to config TOML, keeping comments and layout.
+
+    The result is validated with ``parse_config``, so an update can never produce a file the
+    app would then refuse to load.
+
+    Raises:
+        ConfigError: ``text`` isn't valid TOML, or the updated config is invalid.
+    """
+    try:
+        document = tomlkit.parse(text)
+    except TOMLKitError as exc:
+        raise ConfigError(f"{source}: invalid TOML ({exc}).") from exc
+
+    for (section, key), value in updates.items():
+        table = document.get(section)
+        if value is None:
+            if table is not None and key in table:
+                del table[key]
+            continue
+        if table is None:
+            table = tomlkit.table()
+            document.add(section, table)
+        table[key] = value
+
+    updated = tomlkit.dumps(document)
+    parse_config(updated, source=source)
+    return updated
+
+
+def save_config_updates(path: Path, updates: ConfigUpdates) -> Config:
+    """Apply ``updates`` to the config file (starting from the template if it doesn't exist)
+    and return the resulting config.
+
+    Raises:
+        ConfigError: the file can't be read or written, or the result would be invalid.
+    """
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        text = CONFIG_TEMPLATE
+    except OSError as exc:
+        raise ConfigError(f"Could not read config file {path}: {exc.strerror}.") from exc
+
+    updated = update_config_text(text, updates, source=str(path))
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        # Write then rename, so a crash can't leave a half-written config behind.
+        temp_path = path.with_suffix(".toml.tmp")
+        temp_path.write_text(updated, encoding="utf-8")
+        temp_path.replace(path)
+    except OSError as exc:
+        raise ConfigError(f"Could not write config file {path}: {exc.strerror}.") from exc
+    return parse_config(updated, source=str(path))
 
 
 def write_config_template(path: Path, *, overwrite: bool = False) -> None:

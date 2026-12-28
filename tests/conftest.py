@@ -1,4 +1,5 @@
 import json
+import os
 from collections.abc import Callable, Iterator
 from functools import partial
 from pathlib import Path
@@ -11,6 +12,9 @@ import respx
 from desk_rain.core.http import FetchJson, get_json
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
+
+# GUI tests render without opening real windows. Must be set before Qt starts.
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 
 @pytest.fixture(autouse=True)

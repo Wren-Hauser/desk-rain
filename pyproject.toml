@@ -7,11 +7,17 @@ requires-python = ">=3.14"
 dependencies = [
     "httpx>=0.29.0",
     "platformdirs>=4.16.0",
+    "pyside6-essentials>=6.12.1",
     "rich>=15.0.0",
+    "tomlkit>=0.15.3",
 ]
 
 [project.scripts]
 desk-rain = "desk_rain.cli.main:main"
+
+# gui-scripts: on Windows the launcher starts without a console window.
+[project.gui-scripts]
+desk-rain-gui = "desk_rain.gui.app:main"
 
 [build-system]
 requires = ["uv_build>=0.11,<0.12"]
@@ -21,6 +27,7 @@ build-backend = "uv_build"
 dev = [
     "black>=26.12.0",
     "pytest>=9.2.0",
+    "pytest-qt>=4.5.0",
     "respx>=0.23.1",
     "ruff>=0.17.8",
 ]
@@ -28,6 +35,7 @@ dev = [
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = ["-ra", "--strict-markers"]
+qt_api = "pyside6"
 
 [tool.black]
 line-length = 100

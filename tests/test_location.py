@@ -2,7 +2,12 @@ import httpx
 import pytest
 
 from desk_rain.core.errors import LocationError, LocationNotFoundError, ServiceUnavailableError
-from desk_rain.core.geocoding import GEOCODING_URL, parse_geocoding_response, search_place
+from desk_rain.core.geocoding import (
+    GEOCODING_URL,
+    parse_geocoding_response,
+    search_place,
+    search_places,
+)
 from desk_rain.core.location import (
     IPINFO_URL,
     locate_by_ip,
@@ -68,6 +73,18 @@ def test_ip_lookup_failures_become_location_errors(
 
 
 # --- Geocoding ------------------------------------------------------------------------------
+
+
+def test_search_places_returns_every_match(mock_api, fetch_json, load_fixture) -> None:
+    payload = load_fixture("geocoding_london.json")
+    payload["results"].append(payload["results"][0] | {"name": "London", "admin1": "Ontario",
+                                                        "country_code": "CA"})  # fmt: skip
+    route = mock_api.get(GEOCODING_URL).respond(json=payload)
+
+    matches = search_places(fetch_json, "London", limit=5)
+
+    assert [match.region for match in matches] == ["England", "Ontario"]
+    assert route.calls.last.request.url.params["count"] == "5"
 
 
 def test_search_place(mock_api, fetch_json, load_fixture) -> None:

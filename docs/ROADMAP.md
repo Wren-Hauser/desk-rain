@@ -8,8 +8,12 @@ desk-rain is a desktop weather app that gets its data from the [Open-Meteo](http
 |---|---|
 | Weather data | Open-Meteo Forecast API (`api.open-meteo.com/v1/forecast`) |
 | Location | IP geolocation by default. The user can override it with `--city` (resolved by Open-Meteo's Geocoding API) or `--lat/--lon` |
-| Architecture | A UI-agnostic core package. The CLI, and later the GUI, are thin front ends on top of it |
-| GUI toolkit | Deferred. Chosen at the start of Phase 3 |
+| Architecture | A UI-agnostic core package. The CLI and the GUI are thin front ends on top of it |
+| GUI toolkit | PySide6 (`pyside6-essentials`), used functionally: widgets built by functions, signals connected to plain functions, no Qt subclasses |
+| Platforms | Windows first. Avoid Windows-only APIs so macOS and Linux stay possible |
+| Weather icons | Meteocons by Bas Milius (MIT), bundled in `gui/icons/` |
+| Settings | One shared `config.toml`. The GUI edits it with tomlkit, keeping comments |
+| Architecture style | Functional: frozen dataclasses with no methods, pure functions, dependencies passed in as functions |
 | Tooling | `uv` + `pyproject.toml` (with a lockfile) |
 | Units | Imperial by default, `--units metric` to switch |
 
@@ -92,11 +96,11 @@ Updated 2:15 PM MST
 
 ## Phase 3: Desktop app MVP
 
-- [ ] **Decision:** choose the GUI toolkit (PySide6, CustomTkinter, tray/widget style, etc.)
-- [ ] Main window: current conditions, plus an icon per WMO code (day/night variants from `is_day`)
-- [ ] Refresh in the background so network calls never block the UI thread
-- [ ] Settings screen backed by the Phase 2 config file
-- [ ] Location search box backed by `CityLocationProvider`
+- [x] **Decision:** choose the GUI toolkit. Chose PySide6
+- [x] Main window: current conditions, plus an icon per WMO code (day/night variants from `is_day`)
+- [x] Refresh in the background so network calls never block the UI thread
+- [x] Settings screen backed by the Phase 2 config file
+- [x] Location search box backed by Open-Meteo geocoding (up to 5 matches; ambiguous names offer a choice)
 
 ## Phase 4: Desktop features
 
@@ -116,9 +120,9 @@ Updated 2:15 PM MST
 
 ---
 
-## Open questions (not blocking Phase 1 unless noted)
+## Open questions
 
-1. **IP geolocation service (blocks Phase 1):** it needs HTTPS, no API key, and a free tier. Candidates: `ipinfo.io`, `ipapi.co`. (`ip-api.com`'s free tier is HTTP-only.) Check current terms and limits before choosing.
+1. ~~**IP geolocation service:**~~ Decided in Phase 1: ipinfo.io (HTTPS, no token).
 2. **Open-Meteo licensing:** the free API is for **non-commercial use** with fair-use limits. If desk-rain is ever sold or distributed commercially, it needs a paid API plan.
-3. **Platforms:** Windows only, or also macOS/Linux? This affects the GUI toolkit, location providers and packaging.
-4. **Attribution:** Open-Meteo data is CC BY 4.0, so the app should credit Open-Meteo (CLI `--about` / GUI About screen).
+3. ~~**Platforms:**~~ Decided in Phase 3: Windows first, keeping the code portable.
+4. **Attribution:** Open-Meteo data is CC BY 4.0. The GUI credits it (and the Meteocons icons) in the window footer, and the README credits it too. The CLI has no `--about` yet.

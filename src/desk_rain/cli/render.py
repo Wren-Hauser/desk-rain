@@ -5,7 +5,7 @@ from dataclasses import asdict, dataclass
 from datetime import date, datetime
 from typing import Any
 
-from desk_rain.cli.formatting import (
+from desk_rain.core.formatting import (
     describe_current_wind,
     format_clock_time,
     format_day,

@@ -1,4 +1,4 @@
-"""Pure value formatters shared by the plain-text and rich renderers."""
+"""Pure value formatters shared by every front end (CLI renderers, GUI)."""
 
 from datetime import date, datetime
 

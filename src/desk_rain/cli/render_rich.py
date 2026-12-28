@@ -5,13 +5,13 @@ from rich.console import Group, RenderableType
 from rich.table import Table
 from rich.text import Text
 
-from desk_rain.cli.formatting import (
+from desk_rain.cli.render import ForecastTable, forecast_tables
+from desk_rain.core.formatting import (
     describe_current_wind,
     format_clock_time,
     format_precipitation,
     format_temperature,
 )
-from desk_rain.cli.render import ForecastTable, forecast_tables
 from desk_rain.core.models import WeatherReport, location_display_name
 from desk_rain.core.wmo_codes import describe_weather_code
 
