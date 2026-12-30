@@ -34,6 +34,7 @@ from desk_rain.core.models import (
     location_display_name,
 )
 from desk_rain.core.wmo_codes import describe_weather_code
+from desk_rain.gui.cloud_scene import CloudsView, clouds_view
 from desk_rain.gui.icons import icon_name
 from desk_rain.gui.scene import IDLE_SCENE, Rgb, SceneSpec, scene_for, scene_for_day
 from desk_rain.gui.view_model import ViewState, status_line
@@ -106,6 +107,7 @@ class DetailViewModel:
     chart_caption: str
     hours: tuple[ChartHour, ...]
     precipitation_scale: float
+    clouds: CloudsView
     tiles: tuple[Tile, ...]
     # Status
     status: str
@@ -145,6 +147,7 @@ def to_detail_view_model(state: ViewState, selected: date | None) -> DetailViewM
             chart_caption="",
             hours=(),
             precipitation_scale=1.0,
+            clouds=CloudsView(),
             tiles=(),
             status=status or "Waiting for weather…",
             status_is_error=status_is_error,
@@ -171,7 +174,7 @@ def to_detail_view_model(state: ViewState, selected: date | None) -> DetailViewM
         chance = day.precipitation_probability_max
         rain = f"  ·  {chance}% chance of precipitation" if chance else ""
         banner = (
-            scene_for_day(day, units),
+            scene_for_day(day, units, data.hours),
             f"{day.day:%A, %B} {day.day.day}",
             format_degrees(day.temperature_max),
             describe_weather_code(day.weather_code),
@@ -194,6 +197,9 @@ def to_detail_view_model(state: ViewState, selected: date | None) -> DetailViewM
         hours=tuple(_chart_hour(hour, current) for hour in data.hours),
         precipitation_scale=max(
             [MIN_PRECIPITATION_SCALE[units], *(hour.precipitation or 0 for hour in data.hours)]
+        ),
+        clouds=clouds_view(
+            data.hours, day, units, now=data.current.observed_at if data.current else None
         ),
         tiles=tuple(build(data) for build in TILE_BUILDERS),
         status=status,

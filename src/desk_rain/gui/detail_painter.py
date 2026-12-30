@@ -4,8 +4,8 @@ Two layers, so animating stays cheap:
 - ``render_foreground``: the panels, text, icons and chart. Drawn once per view model and
   window size, then cached by the animation loop.
 - ``render_frame``: each frame. The sky for time ``t`` (shaded deeper towards the bottom, for
-  legibility) under the cached foreground, plus the bits that move (hover highlight, busy dot,
-  day cross-fades).
+  legibility) under the cached foreground, plus the bits that move (the cloud panel, hover
+  highlight, busy dot, day cross-fades).
 
 Both are plain functions, like ``render_card``; geometry comes from ``detail_layout``.
 """
@@ -15,6 +15,7 @@ import math
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt
 from PySide6.QtGui import QFont, QFontMetricsF, QLinearGradient, QPainter, QPainterPath, QPixmap
 
+from desk_rain.gui.cloud_painter import CloudFrame, paint_cloud_panel
 from desk_rain.gui.detail_layout import Box, DetailLayout
 from desk_rain.gui.detail_view_model import DayTab, DetailViewModel, Tile
 from desk_rain.gui.paint_kit import WHITE, draw_text, icon_pixmap, make_font, make_pen, rgba
@@ -84,6 +85,7 @@ def render_frame(
     progress: float = 1.0,
     hover: Box | None = None,
     busy_dot: tuple[float, float] | None = None,
+    clouds: CloudFrame | None = None,
 ) -> QPixmap:
     """One frame. ``previous`` (scene, foreground) cross-fades into the current ones as
     ``progress`` runs from 0 to 1, e.g. after picking another day."""
@@ -103,6 +105,8 @@ def render_frame(
         painter.drawPixmap(QPointF(0, 0), previous[1])
         painter.setOpacity(progress)
     painter.drawPixmap(QPointF(0, 0), foreground)
+    if clouds is not None:
+        paint_cloud_panel(painter, clouds, t, PANEL_RADIUS)
     painter.setOpacity(1)
 
     if hover is not None:
@@ -138,6 +142,8 @@ def render_foreground(
         _paint_day(painter, box, tab, selected=index == vm.selected_day)
     if vm.days:
         _paint_chart_panel(painter, layout.chart_panel, vm)
+        if not vm.clouds.hours:  # otherwise it's drawn every frame: see cloud_painter
+            _glass(painter, layout.clouds.panel)
     for box, tile in zip(layout.tiles, vm.tiles, strict=False):
         _paint_tile(painter, box, tile)
     draw_text(painter, _rect(layout.footer), ATTRIBUTION, make_font(11), 0.55)

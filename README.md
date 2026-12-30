@@ -4,6 +4,15 @@
 
 A desktop weather app powered by [Open-Meteo](https://open-meteo.com/), with a matching command-line tool. See [docs/ROADMAP.md](docs/ROADMAP.md) for what's planned.
 
+## Install
+
+On 64-bit Windows, download from the [releases page](https://github.com/Wren-Hauser/desk-rain/releases):
+
+- **`desk-rain-<version>-setup.exe`** installs it for you alone (no administrator rights needed), with a Start menu entry and, if you like, starting when you sign in.
+- **`desk-rain-<version>-windows-x64.zip`** needs no installing: unzip it and run `desk-rain-gui.exe`.
+
+The files aren't signed yet, so Windows may warn that the publisher is unknown: choose **More info**, then **Run anyway**. Both include the `desk-rain` command-line tool, in the same folder as the app.
+
 ## Desktop app
 
 ```sh
@@ -16,6 +25,7 @@ A small borderless card that sits in a corner of your screen. Its background is 
 - **Hover:** the card fades to the next 12 hours (a temperature curve with rain chances) and the next 5 days.
 - **Click** the card (or a day on it) to open the **detail window** in its place: a full-size view painted over the same animated sky, with 7 days to click through. For each day it shows:
   - an hour-by-hour chart: temperature, plus precipitation amounts and chances
+  - a cloud view: the sky at any hour of the day, with the forecast low, mid and high cloud drifting on the wind. Drag across it to scrub through the day, or press play
   - feels-like, precipitation (rain and snow amounts, how many hours), wind and gusts, humidity and dew point
   - pressure and its trend, UV index, air quality (US AQI, about 5 days ahead), visibility, cloud cover, and daylight and sunshine
 
@@ -90,6 +100,7 @@ uv run desk-rain-gui # run the desktop app
 uv run pytest        # run tests
 uv run ruff check .  # lint
 uv run black .       # format
+uv run --group package python installer/build.py  # build the Windows release into dist/
 ```
 
 Weather data by [Open-Meteo.com](https://open-meteo.com/) (CC BY 4.0). Air quality data: Copernicus Atmosphere Monitoring Service, via Open-Meteo. Weather icons are [Meteocons](https://github.com/basmilius/weather-icons) by Bas Milius (MIT; see `src/desk_rain/gui/icons/`).

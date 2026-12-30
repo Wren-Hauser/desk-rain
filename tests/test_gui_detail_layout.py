@@ -68,6 +68,20 @@ def test_extra_height_goes_to_the_chart() -> None:
     assert tall.days == short.days  # everything above the chart stays put
 
 
+@pytest.mark.parametrize("size", [(900, 716), (1100, 900), (1920, 1200)])
+def test_the_cloud_panel_sits_beside_the_chart(size) -> None:
+    layout = detail_layout(*size, 7, 10)
+    x, y, width, height = layout.clouds.panel
+    chart_x, chart_y, chart_width, chart_height = layout.chart_panel
+
+    assert (y, height) == (chart_y, chart_height)
+    assert chart_x + chart_width < x and x + width == pytest.approx(size[0] - MARGIN)
+    for box in (layout.clouds.play, layout.clouds.track):
+        assert x < box[0] and box[0] + box[2] < x + width
+        assert y < box[1] and _bottom(box) < y + height
+    assert layout.clouds.play[0] + layout.clouds.play[2] < layout.clouds.track[0]
+
+
 def test_tiles_wrap_into_rows_of_five() -> None:
     layout = detail_layout(1100, 900, 7, 10)
 
@@ -172,6 +186,7 @@ def test_frame_rate_follows_the_weather_and_fades() -> None:
     assert window_frame_interval(CLEAR, fading=True) == CROSS_FADE_FRAME_MS
     assert window_frame_interval(RAIN, fading=False) == FAST_FRAME_MS
     assert window_frame_interval(CLEAR, fading=False) == CALM_FRAME_MS
+    assert window_frame_interval(CLEAR, fading=False, moving_clouds=True) < FAST_FRAME_MS
 
 
 @pytest.mark.parametrize(

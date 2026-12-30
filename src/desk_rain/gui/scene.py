@@ -8,14 +8,15 @@ be reproduced exactly, frames can be skipped freely, and everything here is easy
 
 import math
 import random
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from enum import StrEnum
 from functools import cache
+from statistics import fmean
 from types import MappingProxyType
 
-from desk_rain.core.models import CurrentWeather, DailyForecast, Units
+from desk_rain.core.models import CurrentWeather, DailyForecast, HourlyForecast, Units
 
 type Rgb = tuple[int, int, int]
 
@@ -36,14 +37,24 @@ class DayPhase(StrEnum):
 
 
 @dataclass(frozen=True, slots=True)
+class CloudLayers:
+    """Cloud cover by height, each 0..1."""
+
+    low: float = 0.0
+    mid: float = 0.0
+    high: float = 0.0
+
+
+@dataclass(frozen=True, slots=True)
 class SceneSpec:
     phase: DayPhase
-    cloud_cover: float  # 0 (clear) .. 1 (overcast)
+    cloud_cover: float  # 0 (clear) .. 1 (overcast): how much light the clouds block
     precipitation: Precipitation
     intensity: float  # 0 .. 1, how heavy the precipitation is
     wind: float  # -1 .. 1: on-screen drift, + is rightwards; the size is the strength
     fog: bool = False
     thunder: bool = False
+    layers: CloudLayers | None = None  # None: heights unknown, see ``cloud_layers``
 
 
 @dataclass(frozen=True, slots=True)
@@ -102,36 +113,115 @@ _KMH_PER_MPH = 1.609344
 def scene_for(current: CurrentWeather, today: DailyForecast | None = None) -> SceneSpec:
     """Pure: the scene for current conditions. ``today`` supplies sunrise/sunset for the
     golden-hour colours; without it, only day and night are told apart."""
-    look = _LOOK_BY_CODE.get(current.weather_code, _Look(0.5))
     sunrise, sunset = (today.sunrise, today.sunset) if today else (None, None)
-    return SceneSpec(
+    return _scene(
+        current.weather_code,
+        _cover_of(current),
         phase=day_phase(current.observed_at, sunrise, sunset, is_day=current.is_day),
-        cloud_cover=look.cloud_cover,
-        precipitation=look.precipitation,
-        intensity=look.intensity,
         wind=wind_drift(current.wind_speed, current.wind_direction_degrees, current.units),
-        fog=look.fog,
-        thunder=look.thunder,
     )
 
 
-def scene_for_day(day: DailyForecast, units: Units) -> SceneSpec:
+def scene_for_hour(hour: HourlyForecast, day: DailyForecast, units: Units) -> SceneSpec:
+    """Pure: the scene for one forecast hour."""
+    direction = hour.wind_direction_degrees
+    return _scene(
+        hour.weather_code,
+        _cover_of(hour),
+        phase=day_phase(hour.time, day.sunrise, day.sunset, is_day=_is_daylight(hour.time, day)),
+        wind=wind_drift(hour.wind_speed, 270 if direction is None else direction, units),
+    )
+
+
+def scene_for_day(
+    day: DailyForecast, units: Units, hours: Sequence[HourlyForecast] = ()
+) -> SceneSpec:
     """Pure: the scene for a whole day (a future day in the detail window): its weather in
-    daylight, with a typical wind (a day's top speed would overstate it)."""
-    look = _LOOK_BY_CODE.get(day.weather_code, _Look(0.5))
+    daylight, with a typical wind (a day's top speed would overstate it) and the average cloud
+    of the daylight ``hours``."""
     wind = 0.0
     if day.wind_speed_max is not None:
         typical = TYPICAL_WIND_SHARE * day.wind_speed_max
         wind = wind_drift(typical, day.wind_direction_dominant or 270, units)
-    return SceneSpec(
+    daylight = [hour for hour in hours if _is_daylight(hour.time, day)] or hours
+    return _scene(
+        day.weather_code,
+        _average_cover([_cover_of(hour) for hour in daylight]),
         phase=DayPhase.DAY,
-        cloud_cover=look.cloud_cover,
+        wind=wind,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class _Cover:
+    """Forecast cloud cover, 0..1; None where the forecast doesn't say."""
+
+    total: float | None = None
+    layers: CloudLayers | None = None
+
+
+def _scene(weather_code: int, cover: _Cover, *, phase: DayPhase, wind: float) -> SceneSpec:
+    """What falls comes from the weather code. So do the clouds, roughly, but only when the
+    forecast doesn't give the real cover."""
+    look = _LOOK_BY_CODE.get(weather_code, _Look(0.5))
+    if cover.layers is not None:
+        blocked = cloud_veil(cover.layers)
+    else:
+        blocked = look.cloud_cover if cover.total is None else cover.total
+    return SceneSpec(
+        phase=phase,
+        cloud_cover=blocked,
         precipitation=look.precipitation,
         intensity=look.intensity,
         wind=wind,
         fog=look.fog,
         thunder=look.thunder,
+        layers=cover.layers,
     )
+
+
+def _cover_of(weather: CurrentWeather | HourlyForecast) -> _Cover:
+    low, mid, high = weather.cloud_cover_low, weather.cloud_cover_mid, weather.cloud_cover_high
+    known = low is not None and mid is not None and high is not None
+    return _Cover(
+        total=None if weather.cloud_cover is None else weather.cloud_cover / 100,
+        layers=CloudLayers(low / 100, mid / 100, high / 100) if known else None,
+    )
+
+
+def _average_cover(covers: Sequence[_Cover]) -> _Cover:
+    """Pure: the mean of the hours that have a value."""
+    totals = [cover.total for cover in covers if cover.total is not None]
+    layers = [cover.layers for cover in covers if cover.layers is not None]
+    return _Cover(
+        total=fmean(totals) if totals else None,
+        layers=(
+            CloudLayers(
+                low=fmean(layer.low for layer in layers),
+                mid=fmean(layer.mid for layer in layers),
+                high=fmean(layer.high for layer in layers),
+            )
+            if layers
+            else None
+        ),
+    )
+
+
+def cloud_layers(spec: SceneSpec) -> CloudLayers:
+    """Pure: the clouds to draw. With heights unknown (an older cached response), all low."""
+    return spec.layers if spec.layers is not None else CloudLayers(low=spec.cloud_cover)
+
+
+def cloud_veil(layers: CloudLayers) -> float:
+    """Pure: how much of the light the layers block together. High cloud is thin, so the sun
+    shines through a sky that's fully covered by it."""
+    return 1 - (1 - layers.low) * (1 - 0.8 * layers.mid) * (1 - 0.35 * layers.high)
+
+
+def _is_daylight(moment: datetime, day: DailyForecast) -> bool:
+    if day.sunrise is None or day.sunset is None:  # polar day or night: all one or the other
+        return day.daylight is None or day.daylight > timedelta(hours=12)
+    return day.sunrise <= moment < day.sunset
 
 
 def day_phase(
@@ -301,8 +391,8 @@ class Flake:
     alpha: float
 
 
-def _wrap(start: float, travelled: float, span: float, margin: float) -> float:
-    """Position along an axis that wraps, entering again ``margin`` before the edge."""
+def wrap(start: float, travelled: float, span: float, margin: float) -> float:
+    """Pure: position along an axis that wraps, entering again ``margin`` before the edge."""
     return (start * (span + 2 * margin) + travelled) % (span + 2 * margin) - margin
 
 
@@ -320,8 +410,8 @@ def streaks(spec: SceneSpec, t: float, width: float, height: float) -> list[Stre
     for seed in seeds(MAX_PARTICLES * MAX_DENSITY, salt=1)[:count]:
         speed = (380 if drizzle else 560 + 260 * spec.intensity) * (0.75 + 0.5 * seed.speed)
         length = (7 if drizzle else 12 + 14 * spec.intensity) * (0.7 + 0.6 * seed.speed)
-        y = _wrap(seed.y, speed * t, height, length)
-        x = _wrap(seed.x, speed * slant * t, width, 40)
+        y = wrap(seed.y, speed * t, height, length)
+        x = wrap(seed.x, speed * slant * t, width, 40)
         alpha = (0.25 if drizzle else 0.35) + 0.3 * seed.speed  # nearer drops: faster, brighter
         result.append(Streak(x, y, x - slant * length, y - length, alpha))
     return result
@@ -336,46 +426,97 @@ def flakes(spec: SceneSpec, t: float, width: float, height: float) -> list[Flake
     if spec.precipitation is _P.SNOW:
         for seed in pool[:count]:
             fall = 28 + 46 * seed.speed + 20 * spec.intensity
-            y = _wrap(seed.y, fall * t, height, 6)
+            y = wrap(seed.y, fall * t, height, 6)
             sway = 9 * math.sin(t * (0.9 + seed.speed) + seed.phase)
-            x = _wrap(seed.x, 55 * spec.wind * t, width, 12) + sway
+            x = wrap(seed.x, 55 * spec.wind * t, width, 12) + sway
             result.append(Flake(x, y, 1.0 + 1.8 * seed.speed, 0.55 + 0.4 * seed.speed))
     else:  # hail and sleet pellets: small, fast, bright
         count = count // 2 if spec.precipitation is _P.SLEET else count
         for seed in pool[:count]:
             fall = 330 + 200 * seed.speed
-            y = _wrap(seed.y, fall * t, height, 4)
-            x = _wrap(seed.x, 160 * spec.wind * t, width, 12)
+            y = wrap(seed.y, fall * t, height, 4)
+            x = wrap(seed.x, 160 * spec.wind * t, width, 12)
             result.append(Flake(x, y, 1.3 + 1.2 * seed.speed, 0.75))
     return result
 
 
+class CloudKind(StrEnum):
+    PUFF = "puff"  # low: big, flat-based heaps
+    PATCH = "patch"  # mid: fields of small tufts
+    WISP = "wisp"  # high: thin streaks of ice
+
+
+GOLDEN_RATIO = 0.618034  # steps of this share of a line spread points evenly along it
+
+
 @dataclass(frozen=True, slots=True)
 class Cloud:
-    """A soft cloud centred on (x, y); ``scale`` is its half-width in pixels."""
+    """A cloud centred on (x, y); ``scale`` is its half-width in pixels."""
 
+    kind: CloudKind
     x: float
     y: float
     scale: float
     alpha: float
-    phase: float  # varies the puff layout between clouds
+    phase: float
 
 
-def clouds(spec: SceneSpec, t: float, width: float, height: float) -> list[Cloud]:
+@dataclass(frozen=True, slots=True)
+class _Layer:
+    kind: CloudKind
+    salt: int
+    count: int  # clouds per card-shaped width of sky when fully covered
+    top: float  # the band of sky it fills, as shares of the height
+    bottom: float
+    scale: float  # half-width of a cloud, as a share of a card-shaped width
+    parallax: float  # drift relative to the low clouds: higher ones look slower
+
+
+# Far to near, the order they are painted in.
+_LAYERS = (
+    _Layer(CloudKind.WISP, 11, 8, 0.05, 0.28, 0.26, 0.35),
+    _Layer(CloudKind.PATCH, 12, 12, 0.24, 0.42, 0.14, 0.6),
+    _Layer(CloudKind.PUFF, 13, 10, 0.44, 0.64, 0.2, 1.0),
+)
+
+
+def clouds(
+    layers: CloudLayers, travel: float, width: float, height: float, *, reach: float = 1.0
+) -> list[Cloud]:
+    """Pure: every cloud in view after drifting ``travel`` pixels, far to near. As a layer's
+    cover grows its clouds fade in one after another, so none pop into view. ``reach`` is the share of
+    the height the clouds may use, to keep them clear of what's below."""
     across = widths(width, height)
-    count = round((1 + 6 * spec.cloud_cover) * across) if spec.cloud_cover > 0.05 else 0
-    drift = (5 + 32 * abs(spec.wind)) * (1 if spec.wind >= 0 else -1)
-    card_width = width / across  # clouds keep the card's size on a wider sky
+    covers = {
+        CloudKind.WISP: layers.high,
+        CloudKind.PATCH: layers.mid,
+        CloudKind.PUFF: layers.low,
+    }
     result = []
-    for index, seed in enumerate(seeds(8 * MAX_WIDTHS, salt=3)[:count]):
-        scale = card_width * (0.16 + 0.12 * seed.speed) * (0.8 + 0.4 * spec.cloud_cover)
-        # Farther (smaller) clouds drift more slowly, for a little parallax.
-        x = _wrap(seed.x, drift * (0.6 + 0.6 * seed.speed) * t, width, scale * 1.6)
-        y = height * (0.06 + 0.34 * seed.y) + 3 * math.sin(t * 0.2 + seed.phase)
-        # A full overcast sky needs denser clouds; scattered ones stay light.
-        alpha = 0.35 + 0.45 * spec.cloud_cover - 0.04 * (index % 8)
-        result.append(Cloud(x, y, scale, max(0.15, alpha), seed.phase))
+    for layer in _LAYERS:
+        total = round(layer.count * across)
+        shown = covers[layer.kind] * total
+        for index, seed in enumerate(seeds(total, layer.salt)[: math.ceil(shown)]):
+            scale = width / across * layer.scale * (0.75 + 0.5 * seed.speed)
+            # Spread evenly, slightly jittered: full cover has no gaps, however many show.
+            start = (index * GOLDEN_RATIO + 0.08 * seed.x) % 1.0
+            drift = travel * layer.parallax * (0.85 + 0.3 * seed.speed)
+            result.append(
+                Cloud(
+                    layer.kind,
+                    wrap(start, drift, width, scale * 1.6),
+                    reach * height * (layer.top + (layer.bottom - layer.top) * seed.y),
+                    scale,
+                    min(1.0, shown - index),
+                    seed.phase,
+                )
+            )
     return result
+
+
+def drift_speed(wind: float) -> float:
+    """Pure: pixels per second for the low clouds. Even calm air drifts a little."""
+    return math.copysign(4 + 32 * abs(wind), wind)
 
 
 @dataclass(frozen=True, slots=True)
@@ -399,7 +540,7 @@ def gusts(spec: SceneSpec, t: float, width: float, height: float) -> list[Gust]:
     for seed in seeds(10 * MAX_WIDTHS, salt=4)[:count]:
         speed = (180 + 240 * strength) * (0.7 + 0.6 * seed.speed)
         length = 40 + 70 * seed.speed
-        x = _wrap(seed.x, speed * t, width, length * 2)
+        x = wrap(seed.x, speed * t, width, length * 2)
         x = x if direction > 0 else width - x
         y = height * (0.2 + 0.7 * seed.y) + 6 * math.sin(t * 1.5 + seed.phase)
         # Fade in and out along the way, so streaks appear from nowhere rather than the edges.

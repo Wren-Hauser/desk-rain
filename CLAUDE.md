@@ -15,6 +15,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - Tests: `uv run pytest`. For a single test: `uv run pytest tests/test_cli.py::test_version_flag_prints_package_version`
 - Lint: `uv run ruff check .` (`--fix` applies safe fixes)
 - Format: `uv run black .` (Black formats, ruff only lints; both use line length 100)
+- Build the Windows release into `dist/`: `uv run --group package python installer/build.py`. The installer step needs Inno Setup 6 (found by `$ISCC`, PATH or its usual folders); without it you get only the portable zip. `uv run` fails if the app is running from `.venv`, whose launcher is then locked: close it first.
+- Release: `uv version <new>`, commit, then push a matching `v<new>` tag. `release.yml` tests, builds and makes a draft GitHub release.
 - Add a dependency: `uv add <pkg>`, or `uv add --dev <pkg>` for dev tools
 - CI (`.github/workflows/ci.yml`) runs on pushes to main and on pull requests. It uses `uv sync --locked`, so commit `uv.lock` with any dependency change.
   - The lint job runs `ruff check`, `black --check`, `uv build` and a check that the wheel includes the icons and both entry points.
@@ -31,6 +33,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
   - `app.py`: `main()`, the controller (`create_controller`) and production wiring (`production_services`).
   - `view_model.py`: pure `ViewState -> ViewModel` (pre-formatted text plus the `SceneSpec`), with no Qt.
   - `scene.py`: pure, no Qt. Turns conditions into a `SceneSpec` (clouds, precipitation, wind drift, day phase), and gives the position of every drop, flake, cloud, gust and lightning flash as a **function of time `t`**. There's no per-frame state, so any frame can be reproduced and tested.
+  - Clouds are the same everywhere (card, window, cloud panel): `SceneSpec.layers` holds real low/mid/high cover (current conditions; for a future day, the average of its daylight hours), `scene.clouds()` places wisps, patches and puffs, and `sky_painter.paint_clouds()` draws them. Weather codes only set the cover when the forecast has none (`cloud_layers()` then draws it all as low cloud). `SceneSpec.cloud_cover` is the light the clouds block, so full high cloud still lets the sun through.
   - `card_painter.py`: `render_card(view_model, t, hover, size, dpr) -> QPixmap`. Stateless: the sky, then the at-rest text cross-faded with the details (hourly curve, days). `day_column_at()` hit-tests the day columns, so a click opens that day.
   - `sky_painter.py`: `paint_sky()`, shared by the card and the detail window (`shaded=True` deepens it towards the bottom, for legible panels, at no extra cost). A bigger sky looks as busy as the card: clouds and gusts scale with `scene.widths()` (aspect), rain, snow and stars with `scene.density()` (area, capped at `MAX_DENSITY` to bound the cost per frame). `paint_kit.py`: shared helpers (shadowed text, fonts, pens, weather icons, and `glyph_icon()` line icons drawn in code for the window controls and caret). Cloud sprites and icons are cached with `lru_cache`.
   - The detail window (opened by clicking the card or the Details menu item). It replaces the card: opening it hides the card, and hiding, closing or minimizing it brings the card back (`windowHandle().visibleChanged`/`windowStateChanged`; a minimize is undone and turned into a hide).
@@ -39,6 +42,11 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
     - `detail_window.py`: a borderless window, painted like the card: a canvas label, a transparent handle over it, and the header's real widgets on top (the place button, a name and a drawn caret that opens `place_menu`, or the search field in its place, and minimize/maximize/close buttons). `round_corners()` asks DWM for Windows 11's rounded corners.
     - Borderless moving and resizing: the handle's `pressed` checks the pointer against `detail_layout`. Within `RESIZE_BORDER` of an edge it calls `windowHandle().startSystemResize()`; on the open sky at the top (`layout.drag`) it calls `startSystemMove()`, and a quick second press there toggles maximized. Both work for this ordinary window, unlike the card's `Qt.Tool` window. The system swallows the release, so the handle is set back up. The minimize button closes the window (back to the card) rather than minimizing.
     - `detail_painter.py`: two layers. `render_foreground()` (glass panels, text, icons, chart) is drawn once per view model and size; `render_frame()` puts it over the sky for time `t`, with the hover highlight, busy dot and day-change cross-fade.
+    - The cloud panel (beside the chart) shows the selected day's sky at any hour, from the hourly `cloud_cover_low/mid/high`; drag it to scrub, or press play.
+      - `cloud_scene.py`: pure. `clouds_view()` gives one `CloudHour` per hour, and `moment_at(hours, position)` blends the two around a position.
+      - `cloud_player.py`: pure `CloudPlayer -> CloudPlayer` steps (scrub, play, drift). `travel`, the distance drifted, is accumulated rather than a function of `t`, since the wind changes with the hour; scaling `t` by it would make the clouds jump.
+      - `cloud_painter.py`: `paint_cloud_panel()`, drawn every frame over the foreground. Uses `sky_painter`'s `paint_backdrop()` and `paint_weather()`, with the blended hour's clouds in between.
+      - A press goes through `DetailAnimator.press_clouds`; the tick polls the pointer and mouse button until release, and `release_clouds` stops the final `clicked` from selecting a day.
     - `detail_animation.py`: the window's frame loop. Caches the foreground, cross-fades when the day or place changes, and polls size and pointer each tick, so no event handlers are needed. It runs slower than the card (20 fps in rain/snow, 15 otherwise) since a full-window sky costs more.
   - `places.py`: pure `place_choices()`, the place menu's entries (My location, saved places, the one on show, Search, Save/Remove) as `PlaceChoice` records, which the controller turns into `MenuItem`s (`Controller.place_menu_items`, rebuilt on `aboutToShow` like the card's menu). Also `same_place()`.
   - `animation.py`: the frame timer. It holds one frozen `FrameState` (view model, hover amount, animated flag), eases hover, and picks 30 or 15 fps from the scene. It idles while hidden and redraws still scenes only when something changed.
@@ -48,6 +56,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
   - `settings_dialog.py`: builds the settings form and reads it back.
   - `background.py`: `run_in_background`.
   - `icons.py`: maps WMO codes to bundled Meteocons SVGs in `gui/icons/`. See its `README.md` for the source, licence and a local fix.
+- `installer/`: Windows packaging. `build.py` generates the icon, version details and licence notices, runs PyInstaller (`desk-rain.spec`), starts both packaged programs to check them, then makes the zip and the installer (`desk-rain.iss`). A new runtime dependency also goes in `BUNDLED` in `build.py`, for its licence. Never change `AppId`: it's how Windows recognises upgrades.
 - `tests/`: pytest (+ pytest-qt, offscreen via `QT_QPA_PLATFORM` set in `conftest.py`). HTTP is mocked with `respx` (the `mock_api` fixture), and unmocked requests fail. GUI controller tests use real widgets and a real worker thread, with fake `Services`. The autouse `isolated_user_dirs` fixture points config and cache at `tmp_path` and sets retry delays to zero, so tests never touch real user files or sleep. Sample API responses live in `tests/fixtures/`.
 
 ## Architecture: functional style
@@ -81,7 +90,7 @@ The code is functional, not object-oriented. Keep it that way:
   - Batch strokes (`drawLines`/`drawPoints` per brightness bucket).
   - Use flat caps for lines: round caps are ~4× slower to rasterise.
   - Cache anything whose shape doesn't change frame to frame (`_cloud_sprite`, `_icon_pixmap`).
-  - Measured on Windows: about 3–4% of one core while animating, about 0.5% with animations off. A full-size detail window frame takes about 3 ms (clear) to 8 ms (rain or snow) at 1100×900.
+  - Measured on Windows: about 3–4% of one core while animating, about 0.5% with animations off. A full-size detail window frame, cloud panel included, takes about 2 ms (clear) to 5 ms (snow) at 1100×900, or 4 to 11 ms at 150% scaling.
 
 ## How a request flows
 
