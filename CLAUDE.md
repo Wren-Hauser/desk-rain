@@ -15,6 +15,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - Tests: `uv run pytest`. For a single test: `uv run pytest tests/test_cli.py::test_version_flag_prints_package_version`
 - Lint: `uv run ruff check .` (`--fix` applies safe fixes)
 - Format: `uv run black .` (Black formats, ruff only lints; both use line length 100)
+- Build the Windows release into `dist/`: `uv run --group package python installer/build.py`. The installer step needs Inno Setup 6 (found by `$ISCC`, PATH or its usual folders); without it you get only the portable zip. `uv run` fails if the app is running from `.venv`, whose launcher is then locked: close it first.
+- Release: `uv version <new>`, commit, then push a matching `v<new>` tag. `release.yml` tests, builds and makes a draft GitHub release.
 - Add a dependency: `uv add <pkg>`, or `uv add --dev <pkg>` for dev tools
 - CI (`.github/workflows/ci.yml`) runs on pushes to main and on pull requests. It uses `uv sync --locked`, so commit `uv.lock` with any dependency change.
   - The lint job runs `ruff check`, `black --check`, `uv build` and a check that the wheel includes the icons and both entry points.
@@ -54,6 +56,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
   - `settings_dialog.py`: builds the settings form and reads it back.
   - `background.py`: `run_in_background`.
   - `icons.py`: maps WMO codes to bundled Meteocons SVGs in `gui/icons/`. See its `README.md` for the source, licence and a local fix.
+- `installer/`: Windows packaging. `build.py` generates the icon, version details and licence notices, runs PyInstaller (`desk-rain.spec`), starts both packaged programs to check them, then makes the zip and the installer (`desk-rain.iss`). A new runtime dependency also goes in `BUNDLED` in `build.py`, for its licence. Never change `AppId`: it's how Windows recognises upgrades.
 - `tests/`: pytest (+ pytest-qt, offscreen via `QT_QPA_PLATFORM` set in `conftest.py`). HTTP is mocked with `respx` (the `mock_api` fixture), and unmocked requests fail. GUI controller tests use real widgets and a real worker thread, with fake `Services`. The autouse `isolated_user_dirs` fixture points config and cache at `tmp_path` and sets retry delays to zero, so tests never touch real user files or sleep. Sample API responses live in `tests/fixtures/`.
 
 ## Architecture: functional style

@@ -138,9 +138,11 @@ The provider names below are from the original plan. A later refactor made them 
 
 ## Phase 5: Packaging and distribution
 
-- [ ] Choose a bundler (PyInstaller, Briefcase or Nuitka) and build a Windows executable
-- [ ] Installer and Start-menu shortcut. Optional "start with Windows"
-- [x] CI: lint, test and build on push (GitHub Actions: ruff and Black, pytest on Windows and Linux, wheel build check). Building the executable comes with the bundler
+- [x] Choose a bundler and build a Windows executable. Chose PyInstaller, as a folder rather than one exe (faster start, and Qt's DLLs stay replaceable, as the LGPL asks)
+- [x] Installer and Start-menu shortcut. Optional "start with Windows" (Inno Setup, per user, no administrator rights)
+- [x] Release workflow: a `v*` tag builds the installer and portable zip onto a draft GitHub release
+- [ ] Code signing. Until then Windows SmartScreen warns about the download
+- [x] CI: lint, test and build on push (GitHub Actions: ruff and Black, pytest on Windows and Linux, wheel build check).
 - [ ] Dependabot for GitHub Actions, so the SHA-pinned `setup-uv` gets update PRs
 - [ ] Require the CI checks before merging (branch protection on `main`)
 - [ ] Versioning and release notes. Optional auto-update
