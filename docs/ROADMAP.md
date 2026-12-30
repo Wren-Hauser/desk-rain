@@ -44,8 +44,9 @@ src/desk_rain/
     view_model.py       # pure ViewState -> ViewModel
     scene.py            # pure animated-sky geometry (no Qt)
     detail_view_model.py  # pure (state, day) -> detail window content
+    cloud_scene.py, cloud_player.py  # pure cloud-view geometry, scrubbing and playback
     detail_layout.py, places.py  # pure detail-window geometry and place-picker choices
-    sky_painter.py, card_painter.py, detail_painter.py, animation.py, detail_animation.py,
+    sky_painter.py, card_painter.py, detail_painter.py, cloud_painter.py, animation.py, detail_animation.py,
     main_window.py, detail_window.py, placement.py, tray.py, menu.py, settings_dialog.py
 tests/
 ```
@@ -132,6 +133,7 @@ The provider names below are from the original plan. A later refactor made them 
 - [x] Notifications (rain starting soon, severe conditions), each event shown once
 - [x] Redesign: a borderless corner card with an animated sky (rain, snow, sleet, hail, wind, fog, lightning, day/golden hour/night). It snaps to screen edges and remembers its position
 - [x] Detail window: a full-size view with 7 days to click through, opened by clicking the card or one of its days. It takes the card's place (minimize or close it to get the card back) and is painted over the same animated sky, with glass panels, cross-fades between days, and a place menu for saved places and search. It's borderless, with its own window controls. Each day has an animated banner, an hour-by-hour chart (temperature, precipitation amounts and chances), and tiles: feels like, precipitation (rain/snow amounts, hours), wind and gusts, humidity and dew point, pressure and trend, UV index, air quality (Open-Meteo/CAMS, US AQI), visibility, cloud cover, daylight and sunshine
+- [x] Cloud view in the detail window: the selected day's sky from real cloud cover by height (low, mid, high), light and wind, with a timeline to scrub or play
 - [ ] Optional: Windows Location API provider for more precise location (deferred)
 
 ## Phase 5: Packaging and distribution

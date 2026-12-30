@@ -5,6 +5,7 @@ can draw the sky at any size, every frame.
 """
 
 import math
+from collections.abc import Callable, Sequence
 from functools import lru_cache
 
 from PySide6.QtCore import QLineF, QPointF, QRectF, QSize, Qt
@@ -21,10 +22,15 @@ from PySide6.QtGui import (
 
 from desk_rain.gui import scene
 from desk_rain.gui.paint_kit import WHITE, make_pen, rgba
-from desk_rain.gui.scene import DayPhase, Rgb, SceneSpec
+from desk_rain.gui.scene import CloudKind, DayPhase, Rgb, SceneSpec
 
 # (position, darkening) stops for ``shaded`` skies: bright at the top, deeper further down.
 SHADE_STOPS = ((0.0, 0.05), (0.3, 0.18), (1.0, 0.45))
+
+# Clouds keep to the top of a sky with text or panels over it.
+CLOUD_REACH = 0.6
+SHADED_CLOUDS = 0.3  # how far a shaded sky's clouds are darkened
+_SHADE: Rgb = (30, 38, 52)
 
 
 def paint_sky(
@@ -32,6 +38,22 @@ def paint_sky(
 ) -> None:
     """The sky at time ``t``. A ``shaded`` sky darkens towards the bottom, so text on panels
     over it stays legible; it's built into the gradient, so it costs nothing extra."""
+    paint_backdrop(painter, rect, spec, t, shaded=shaded)
+    travel = scene.drift_speed(spec.wind) * t
+    clouds = scene.clouds(
+        scene.cloud_layers(spec), travel, rect.width(), rect.height(), reach=CLOUD_REACH
+    )
+    colour = scene.cloud_colour(spec)
+    if shaded:
+        colour = scene.blend(colour, _SHADE, SHADED_CLOUDS)
+    paint_clouds(painter, clouds, colour)
+    paint_weather(painter, rect, spec, t)
+
+
+def paint_backdrop(
+    painter: QPainter, rect: QRectF, spec: SceneSpec, t: float, *, shaded: bool = False
+) -> None:
+    """What's behind the clouds: the sky's colours, stars, and the sun or moon."""
     width, height = rect.width(), rect.height()
     top, bottom = scene.sky_gradient(spec)
     gradient = QLinearGradient(rect.topLeft(), rect.bottomLeft())
@@ -46,8 +68,11 @@ def paint_sky(
         painter.drawEllipse(QPointF(star.x, star.y), star.radius, star.radius)
 
     _paint_sun_or_moon(painter, spec, t, width, height)
-    for cloud in scene.clouds(spec, t, width, height):
-        _paint_cloud(painter, cloud, scene.cloud_colour(spec))
+
+
+def paint_weather(painter: QPainter, rect: QRectF, spec: SceneSpec, t: float) -> None:
+    """What's in front of the clouds: fog, rain, snow, wind and lightning."""
+    width, height = rect.width(), rect.height()
     for band in scene.fog_bands(spec, t, width, height):
         _soft_ellipse(
             painter,
@@ -115,6 +140,23 @@ def _paint_sun_or_moon(
     painter.drawEllipse(centre, 20, 20)
 
 
+def paint_clouds(painter: QPainter, clouds: Sequence[scene.Cloud], colour: Rgb) -> None:
+    """Respects the painter's opacity, for cross-fades."""
+    dpr = painter.device().devicePixelRatioF()
+    opacity = painter.opacity()
+    for cloud in clouds:
+        # A cloud's shape never changes, only its position: draw it once, then reuse the sprite.
+        sprite = _SPRITES[cloud.kind](colour, round(cloud.scale), round(cloud.phase, 2), dpr)
+        painter.setOpacity(opacity * cloud.alpha)
+        half_width, half_height = sprite.width() / dpr / 2, sprite.height() / dpr / 2
+        painter.drawPixmap(QPointF(cloud.x - half_width, cloud.y - half_height), sprite)
+    painter.setOpacity(opacity)
+
+
+# --- Sprites ------------------------------------------------------------------------------------
+# Drawn once per shape and colour, at full strength: each cloud's alpha is the painter's opacity.
+
+
 # Puffs per cloud as (dx, dy, radius) relative to its scale: a flat base with a domed top.
 _PUFFS = (
     (-0.55, 0.1, 0.45),
@@ -125,33 +167,74 @@ _PUFFS = (
 )
 
 
-def _paint_cloud(painter: QPainter, cloud: scene.Cloud, colour: Rgb) -> None:
-    # A cloud's shape never changes, only its position: draw it once, then reuse the sprite.
-    dpr = painter.device().devicePixelRatioF()
-    sprite = _cloud_sprite(
-        colour, round(cloud.scale), round(cloud.phase, 2), round(cloud.alpha, 2), dpr
-    )
-    half_width, half_height = sprite.width() / dpr / 2, sprite.height() / dpr / 2
-    painter.drawPixmap(QPointF(cloud.x - half_width, cloud.y - half_height), sprite)
-
-
-@lru_cache(maxsize=128)  # card and detail banner clouds together
-def _cloud_sprite(colour: Rgb, scale: int, phase: float, alpha: float, dpr: float) -> QPixmap:
+@lru_cache(maxsize=128)
+def _puff(colour: Rgb, scale: int, phase: float, dpr: float) -> QPixmap:
     """Overlapping soft puffs on a transparent pixmap, centred on the cloud's middle."""
-    half_width, half_height = 1.6 * scale, 0.8 * scale  # bounds every puff, wobble included
+
+    def paint(painter: QPainter, half_width: float, half_height: float) -> None:
+        for index, (dx, dy, radius) in enumerate(_PUFFS):
+            # Vary each cloud's shape a little using its phase.
+            wobble = 1 + 0.15 * math.sin(phase + index * 1.9)
+            centre = QPointF(half_width + dx * scale, half_height + dy * scale * 0.6)
+            size = radius * scale * wobble
+            _soft_ellipse(painter, centre, size * 1.25, size * 0.8, colour, 0.8)
+
+    return _sprite(scale, 0.8, dpr, paint)  # bounds every puff, wobble included
+
+
+@lru_cache(maxsize=128)
+def _patch(colour: Rgb, scale: int, phase: float, dpr: float) -> QPixmap:
+    """A field of small tufts in loose, staggered rows, like altocumulus."""
+
+    def paint(painter: QPainter, half_width: float, half_height: float) -> None:
+        # Squash circles rather than drawing ellipses, so the soft edges are squashed too.
+        painter.scale(1, 0.55)
+        for row in range(3):
+            for column in range(6):
+                wobble = math.sin(phase + row * 2.3 + column * 1.7)
+                centre = QPointF(
+                    half_width + scale * ((column - 2.5) * 0.36 + (row - 1) * 0.14),
+                    (half_height + scale * ((row - 1) * 0.24 + 0.05 * wobble)) / 0.55,
+                )
+                size = scale * (0.27 + 0.09 * wobble)
+                _soft_ellipse(painter, centre, size, size, colour, 0.65)
+
+    return _sprite(scale, 0.55, dpr, paint)
+
+
+@lru_cache(maxsize=128)
+def _wisp(colour: Rgb, scale: int, phase: float, dpr: float) -> QPixmap:
+    """A few long, thin, slightly tilted streaks, like cirrus."""
+
+    def paint(painter: QPainter, half_width: float, half_height: float) -> None:
+        painter.translate(half_width, half_height)
+        painter.rotate(-5 + 3 * math.sin(phase))
+        # Squash circles into streaks, so their soft edges are squashed too.
+        painter.scale(1, 0.09)
+        for index in range(5):
+            wobble = math.sin(phase + index * 2.1)
+            centre = QPointF(scale * 0.35 * wobble, scale * (index - 2) * 1.1)
+            size = scale * (0.8 + 0.25 * math.cos(phase + index))
+            _soft_ellipse(painter, centre, size, size, colour, 0.42)
+
+    return _sprite(scale, 0.5, dpr, paint)
+
+
+def _sprite(
+    scale: int, height_share: float, dpr: float, paint: Callable[[QPainter, float, float], None]
+) -> QPixmap:
+    half_width, half_height = 1.6 * scale, max(4.0, height_share * scale)
     pixmap = QPixmap(QSize(round(2 * half_width * dpr), round(2 * half_height * dpr)))
     pixmap.setDevicePixelRatio(dpr)
     pixmap.fill(Qt.GlobalColor.transparent)
     painter = QPainter(pixmap)
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-    for index, (dx, dy, radius) in enumerate(_PUFFS):
-        # Vary each cloud's shape a little using its phase.
-        wobble = 1 + 0.15 * math.sin(phase + index * 1.9)
-        centre = QPointF(half_width + dx * scale, half_height + dy * scale * 0.6)
-        size = radius * scale * wobble
-        _soft_ellipse(painter, centre, size * 1.25, size * 0.8, colour, alpha)
+    paint(painter, half_width, half_height)
     painter.end()
     return pixmap
+
+
+_SPRITES = {CloudKind.PUFF: _puff, CloudKind.PATCH: _patch, CloudKind.WISP: _wisp}
 
 
 def _paint_streaks(painter: QPainter, streaks: list[scene.Streak]) -> None:

@@ -330,6 +330,8 @@ def create_controller(
             select_day(index)
 
     def on_details_clicked() -> None:
+        if detail_animator.release_clouds():
+            return  # the end of a scrub, wherever the pointer is by now
         position = details.handle.mapFromGlobal(QCursor.pos())
         click_details(position.x(), position.y())
 
@@ -390,7 +392,8 @@ def create_controller(
 
     def on_details_pressed() -> None:
         """A press by an edge resizes the window, and one on the open sky at the top moves it
-        (twice quickly: maximise or restore). The system takes over the drag from there."""
+        (twice quickly: maximise or restore). The system takes over the drag from there. One on
+        the cloud panel plays or scrubs it."""
         window = details.window
         pointer = details.handle.mapFromGlobal(QCursor.pos())
         x, y, width, height = (
@@ -414,6 +417,7 @@ def create_controller(
             last_move_press[0] = now
             window.windowHandle().startSystemMove()
         else:
+            detail_animator.press_clouds(x, y)
             return
         details.handle.setDown(False)  # the system ate the release: don't leave it pressed
 

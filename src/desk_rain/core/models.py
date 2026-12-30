@@ -64,6 +64,9 @@ class CurrentWeather:
     pressure: float | None = None  # hPa at sea level, whatever the units
     dew_point: float | None = None
     cloud_cover: int | None = None  # percent
+    cloud_cover_low: int | None = None  # up to 3 km
+    cloud_cover_mid: int | None = None  # 3 to 8 km
+    cloud_cover_high: int | None = None  # above 8 km: thin, icy cloud
     wind_gusts: float | None = None
     uv_index: float | None = None
     visibility: float | None = None  # feet (imperial) or metres (metric)
@@ -85,6 +88,9 @@ class HourlyForecast:
     wind_direction_degrees: int | None = None
     uv_index: float | None = None
     cloud_cover: int | None = None
+    cloud_cover_low: int | None = None
+    cloud_cover_mid: int | None = None
+    cloud_cover_high: int | None = None
     visibility: float | None = None
 
 

@@ -21,6 +21,8 @@ MIN_CHART_HEIGHT = 130.0
 PICKER_WIDTH = 360.0  # at most; the place button is as wide as the place's name
 CONTROL_WIDTH, CONTROL_HEIGHT = 46.0, 32.0  # minimise, maximise and close, top right
 CONTROL_COUNT = 3
+CLOUDS_SHARE = 0.36  # of the chart's row; the hour labels need the rest
+PLAY_SIZE, TRACK_HEIGHT = 28.0, 10.0
 RESIZE_BORDER = 6.0  # the window is borderless: this close to an edge, a drag resizes
 
 
@@ -32,6 +34,15 @@ class Edge(StrEnum):
 
 
 @dataclass(frozen=True, slots=True)
+class CloudBoxes:
+    """The cloud panel, beside the chart. A press on ``play`` plays; anywhere else, scrubs."""
+
+    panel: Box
+    play: Box
+    track: Box  # the timeline, along the bottom
+
+
+@dataclass(frozen=True, slots=True)
 class DetailLayout:
     header: Box  # the row the place picker sits in, clear of the window controls
     picker: Box
@@ -40,6 +51,7 @@ class DetailLayout:
     hero: Box  # big temperature and conditions, over open sky
     days: tuple[Box, ...]
     chart_panel: Box
+    clouds: CloudBoxes
     tiles: tuple[Box, ...]
     footer: Box
 
@@ -71,6 +83,10 @@ def detail_layout(width: float, height: float, day_count: int, tile_count: int) 
     chart_height = max(MIN_CHART_HEIGHT, tiles_top - GAP - chart_top)
     tiles_top = chart_top + chart_height + GAP  # moves down only if the window is too short
 
+    clouds_width = round((inner - GAP) * CLOUDS_SHARE)
+    chart_width = inner - GAP - clouds_width
+    clouds_box = (MARGIN + chart_width + GAP, chart_top, clouds_width, chart_height)
+
     tiles = tuple(
         box
         for row in range(rows)
@@ -90,7 +106,8 @@ def detail_layout(width: float, height: float, day_count: int, tile_count: int) 
         drag=(0.0, 0.0, width, days_top - GAP / 2),
         hero=hero,
         days=days,
-        chart_panel=(MARGIN, chart_top, inner, chart_height),
+        chart_panel=(MARGIN, chart_top, chart_width, chart_height),
+        clouds=_cloud_boxes(clouds_box),
         tiles=tiles,
         footer=(MARGIN, tiles_top + tiles_height + GAP, inner, FOOTER_HEIGHT),
     )
@@ -118,6 +135,22 @@ def edges_at(x: float, y: float, width: float, height: float) -> frozenset[Edge]
         Edge.BOTTOM: y >= height - RESIZE_BORDER,
     }
     return frozenset(edge for edge, is_near in near.items() if is_near)
+
+
+def _cloud_boxes(panel: Box) -> CloudBoxes:
+    left, top, width, height = panel
+    play_top = top + height - PLAY_SIZE - 12
+    track_left = left + 14 + PLAY_SIZE + 12
+    return CloudBoxes(
+        panel=panel,
+        play=(left + 14, play_top, PLAY_SIZE, PLAY_SIZE),
+        track=(
+            track_left,
+            play_top + (PLAY_SIZE - TRACK_HEIGHT) / 2 + 4,  # room for the layers' line above
+            left + width - 16 - track_left,
+            TRACK_HEIGHT,
+        ),
+    )
 
 
 def _row(left: float, top: float, width: float, height: float, count: int, gap: float):

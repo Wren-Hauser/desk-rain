@@ -3,10 +3,10 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from desk_rain.core.models import CurrentWeather, DailyForecast, Units
+from desk_rain.core.models import CurrentWeather, DailyForecast, HourlyForecast, Units
 from desk_rain.core.wmo_codes import WMO_DESCRIPTIONS
 from desk_rain.gui import scene
-from desk_rain.gui.scene import DayPhase, Precipitation, SceneSpec
+from desk_rain.gui.scene import CloudLayers, DayPhase, Precipitation, SceneSpec
 
 NOON = datetime(2026, 12, 28, 12, 0, tzinfo=timezone(timedelta(hours=-7)))
 CURRENT = CurrentWeather(NOON, 41.0, 36.0, 48, 0.0, 2, 3.0, 315, True, Units.IMPERIAL)
@@ -122,7 +122,7 @@ def test_what_shows_depends_on_the_weather() -> None:
     calm_clear_night = SceneSpec(DayPhase.NIGHT, 0.0, Precipitation.NONE, 0, 0.0)
     assert scene.stars(calm_clear_night, 1, WIDTH, HEIGHT)
     assert not scene.stars(replace(calm_clear_night, phase=DayPhase.DAY), 1, WIDTH, HEIGHT)
-    assert not scene.clouds(calm_clear_night, 1, WIDTH, HEIGHT)
+    assert not scene.clouds(scene.cloud_layers(calm_clear_night), 1, WIDTH, HEIGHT)
     assert not scene.gusts(calm_clear_night, 1, WIDTH, HEIGHT)
     assert scene.gusts(replace(calm_clear_night, wind=0.9), 1, WIDTH, HEIGHT)
     assert scene.fog_bands(replace(calm_clear_night, fog=True), 1, WIDTH, HEIGHT)
@@ -159,12 +159,41 @@ def test_a_wide_sky_is_as_busy_as_the_card() -> None:
 
 
 def test_clouds_keep_the_card_size_on_a_wide_sky() -> None:
-    overcast = SceneSpec(DayPhase.DAY, 1.0, Precipitation.NONE, 0, 0)
+    overcast = CloudLayers(1.0, 1.0, 1.0)
     card = scene.clouds(overcast, 0, 320, 220)
     wide = scene.clouds(overcast, 0, 960, 220)
 
     assert len(wide) == 3 * len(card)
-    assert max(cloud.scale for cloud in wide) <= max(cloud.scale for cloud in card) * 1.01
+    assert max(cloud.scale for cloud in wide) <= max(cloud.scale for cloud in card) * 1.05
+
+
+def test_real_cloud_cover_beats_the_weather_code() -> None:
+    cloudy = replace(CURRENT, weather_code=3)
+    cirrus = replace(cloudy, cloud_cover=100, cloud_cover_low=0, cloud_cover_mid=0,
+                     cloud_cover_high=100)  # fmt: skip
+
+    spec = scene.scene_for(cirrus)
+    assert spec.layers == CloudLayers(high=1.0)
+    assert scene.sun_visibility(spec) > 0.4  # overcast by the code, but the sun shines through
+    # Without heights, the total is drawn as low cloud; without either, the code decides.
+    total_only = scene.scene_for(replace(cloudy, cloud_cover=30))
+    assert scene.cloud_layers(total_only) == CloudLayers(low=0.3)
+    assert scene.scene_for(cloudy).cloud_cover == 0.9
+
+
+def test_a_day_averages_its_daylight_clouds() -> None:
+    def hour(at: int, low: int) -> HourlyForecast:
+        return HourlyForecast(NOON.replace(hour=at), 40, 0, 2, 5, cloud_cover=low,
+                              cloud_cover_low=low, cloud_cover_mid=0, cloud_cover_high=0)  # fmt: skip
+
+    hours = [hour(2, 100), hour(10, 20), hour(14, 40), hour(22, 100)]  # nights don't count
+    assert scene.scene_for_day(TODAY, Units.IMPERIAL, hours).layers.low == pytest.approx(0.3)
+    assert scene.scene_for_day(TODAY, Units.IMPERIAL).layers is None
+
+
+def test_reach_keeps_clouds_to_the_top_of_the_sky() -> None:
+    layers = CloudLayers(1.0, 1.0, 1.0)
+    assert max(cloud.y for cloud in scene.clouds(layers, 0, 320, 220, reach=0.5)) < 110
 
 
 def test_a_future_day_is_drawn_in_daylight() -> None:

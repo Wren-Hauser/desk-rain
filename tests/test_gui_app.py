@@ -4,9 +4,10 @@ no files)."""
 import threading
 from dataclasses import replace
 from datetime import date
+from types import SimpleNamespace
 
 import pytest
-from PySide6.QtCore import QRect, QSize, Qt, QThreadPool
+from PySide6.QtCore import QPoint, QRect, QSize, Qt, QThreadPool
 from PySide6.QtWidgets import QDialog, QMenu
 
 from desk_rain.core.air_quality import AIR_QUALITY_URL
@@ -521,6 +522,29 @@ def test_a_drag_does_not_open_the_details(qtbot, detail_app, monkeypatch) -> Non
 
     assert widgets.was_dragged()
     assert not details.window.isVisible()
+
+
+def test_scrubbing_the_clouds_does_not_pick_the_day_it_ends_on(
+    qtbot, detail_app, monkeypatch
+) -> None:
+    _, details, controller = detail_app
+    controller.open_details(None)
+    size = details.canvas.size()
+    layout = detail_layout(size.width(), size.height(), 2, 10)
+
+    def click_between(pressed, released) -> None:
+        """A press in the middle of one box, let go in the middle of another."""
+        points = iter(
+            [QPoint(round(x + w / 2), round(y + h / 2)) for x, y, w, h in (pressed, released)]
+        )
+        pointer = SimpleNamespace(pos=lambda: details.handle.mapToGlobal(next(points)))
+        monkeypatch.setattr("desk_rain.gui.app.QCursor", pointer)
+        qtbot.mouseClick(details.handle, Qt.MouseButton.LeftButton)
+
+    click_between(layout.clouds.panel, layout.days[1])
+    assert controller.state().detail_day is None
+    click_between(layout.days[1], layout.days[1])  # an ordinary click still picks a day
+    assert controller.state().detail_day == TOMORROW
 
 
 # --- Notifications ---------------------------------------------------------------------------

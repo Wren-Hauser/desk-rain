@@ -41,6 +41,9 @@ _CURRENT_EXTRAS: Extras = MappingProxyType(
         "pressure": ("pressure_msl", OPTIONAL_FLOAT),
         "dew_point": ("dew_point_2m", OPTIONAL_FLOAT),
         "cloud_cover": ("cloud_cover", OPTIONAL_INT),
+        "cloud_cover_low": ("cloud_cover_low", OPTIONAL_INT),
+        "cloud_cover_mid": ("cloud_cover_mid", OPTIONAL_INT),
+        "cloud_cover_high": ("cloud_cover_high", OPTIONAL_INT),
         "wind_gusts": ("wind_gusts_10m", OPTIONAL_FLOAT),
         "uv_index": ("uv_index", OPTIONAL_FLOAT),
         "visibility": ("visibility", OPTIONAL_FLOAT),
@@ -56,6 +59,9 @@ _HOURLY_EXTRAS: Extras = MappingProxyType(
         "wind_direction_degrees": ("wind_direction_10m", OPTIONAL_INT),
         "uv_index": ("uv_index", OPTIONAL_FLOAT),
         "cloud_cover": ("cloud_cover", OPTIONAL_INT),
+        "cloud_cover_low": ("cloud_cover_low", OPTIONAL_INT),
+        "cloud_cover_mid": ("cloud_cover_mid", OPTIONAL_INT),
+        "cloud_cover_high": ("cloud_cover_high", OPTIONAL_INT),
         "visibility": ("visibility", OPTIONAL_FLOAT),
     }
 )
